@@ -5,6 +5,7 @@ struct CoverImage: View {
     enum Kind {
         case series(Int)
         case library(Int)
+        case chapter(Int)
     }
 
     var kind: Kind
@@ -37,6 +38,7 @@ struct CoverImage: View {
         switch kind {
         case .series(let id): return "series-\(id)"
         case .library(let id): return "library-\(id)"
+        case .chapter(let id): return "chapter-\(id)"
         }
     }
 
@@ -46,6 +48,8 @@ struct CoverImage: View {
             return await model.coverImage(seriesId: id)
         case .library(let id):
             return await model.libraryImage(libraryId: id)
+        case .chapter(let id):
+            return await model.chapterImage(chapterId: id)
         }
     }
 }

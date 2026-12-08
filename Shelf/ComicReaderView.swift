@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ShelfCore
 
 struct ComicReaderView: View {
     var launch: ReaderLaunch
@@ -11,6 +12,8 @@ struct ComicReaderView: View {
     @State private var currentPage: Int
     @State private var showsChrome = true
     @State private var saveTask: Task<Void, Never>?
+    @State private var fit = PageFit.page
+    @State private var textZoom = 1.0
 
     init(launch: ReaderLaunch, startPage: Int, onAdvance: @escaping (ReaderLaunch) -> Void) {
         self.launch = launch
@@ -20,40 +23,44 @@ struct ComicReaderView: View {
     }
 
     var body: some View {
-        let rightToLeft = model.readingDirection == .rightToLeft
-        ZStack(alignment: .top) {
+        ReaderFrame(
+            launch: launch,
+            pageIndex: $currentPage,
+            pageCount: max(launch.pageCount, 1),
+            showsDirection: true,
+            showsFit: true,
+            fit: $fit,
+            showsTextSize: false,
+            textZoom: $textZoom,
+            onResetFit: {},
+            chromeVisible: showsChrome,
+            onClose: close,
+            onPreviousChapter: { Task { await moveChapter(forward: false) } },
+            onNextChapter: { Task { await moveChapter(forward: true) } },
+            onContents: nil,
+            onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
+        ) {
             ComicPageControllerRepresentable(
                 pageCount: max(launch.pageCount, 1),
-                startPage: currentPage,
-                rightToLeft: rightToLeft,
+                pageIndex: currentPage,
+                fit: fit,
+                rightToLeft: model.readingDirection == .rightToLeft,
                 loadImage: { page in
                     await model.pageImage(chapterId: launch.chapterId, page: page)
                 },
                 onPageChange: { page in
                     guard page != currentPage else { return }
                     currentPage = page
-                    scheduleSave()
                 },
                 onToggleChrome: { showsChrome.toggle() }
             )
-            .id(rightToLeft)
+            .id(model.readingDirection)
             .ignoresSafeArea()
-
-            if showsChrome {
-                ReaderToolbar(
-                    title: launch.title,
-                    subtitle: launch.seriesTitle,
-                    pageLabel: "\(currentPage + 1) / \(max(launch.pageCount, 1))",
-                    showsDirection: true,
-                    onClose: { close() },
-                    onPreviousChapter: currentPage == 0 ? { Task { await moveChapter(forward: false) } } : nil,
-                    onNextChapter: currentPage >= max(launch.pageCount, 1) - 1 ? { Task { await moveChapter(forward: true) } } : nil
-                )
-            }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .statusBarHidden(!showsChrome)
+        .onChange(of: currentPage) { _, _ in scheduleSave() }
         .onDisappear { saveTask?.cancel(); Task { await save(keepScroll: false) } }
     }
 
@@ -85,6 +92,17 @@ struct ComicReaderView: View {
         }
     }
 
+    private func openChapter(_ chapter: Chapter, page: Int?) {
+        onAdvance(model.makeLaunch(
+            chapter: chapter,
+            seriesId: launch.seriesId,
+            libraryId: launch.libraryId,
+            seriesTitle: launch.seriesTitle,
+            formatFallback: launch.format,
+            forcedPage: page
+        ))
+    }
+
     private func moveChapter(forward: Bool) async {
         await save(keepScroll: false)
         do {
@@ -98,17 +116,19 @@ struct ComicReaderView: View {
 
 struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
     var pageCount: Int
-    var startPage: Int
+    var pageIndex: Int
+    var fit: PageFit
     var rightToLeft: Bool
     var loadImage: (Int) async -> UIImage?
     var onPageChange: (Int) -> Void
     var onToggleChrome: () -> Void
 
     func makeUIViewController(context: Context) -> ComicReaderController {
-        let controller = ComicReaderController(pageCount: pageCount, startPage: startPage, rightToLeft: rightToLeft)
+        let controller = ComicReaderController(pageCount: pageCount, startPage: pageIndex, rightToLeft: rightToLeft)
         controller.loadImage = loadImage
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
+        controller.fit = fit
         return controller
     }
 
@@ -116,6 +136,8 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.loadImage = loadImage
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
+        controller.apply(fit: fit)
+        controller.show(page: pageIndex)
     }
 }
 
@@ -126,6 +148,7 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
     var loadImage: ((Int) async -> UIImage?)?
     var onPageChange: ((Int) -> Void)?
     var onToggleChrome: (() -> Void)?
+    var fit: PageFit = .page
 
     private let pageViewController: UIPageViewController
 
@@ -186,16 +209,29 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
         onPageChange?(page.index)
     }
 
+    func apply(fit: PageFit) {
+        guard self.fit != fit else { return }
+        self.fit = fit
+        for case let page as ZoomPageController in pageViewController.viewControllers ?? [] {
+            page.apply(fit: fit, resetZoom: true)
+        }
+    }
+
+    func show(page index: Int) {
+        guard let current = pageViewController.viewControllers?.first as? ZoomPageController else { return }
+        guard current.index != index, index >= 0, index < pageCount else { return }
+        let direction: UIPageViewController.NavigationDirection = index > current.index ? .forward : .reverse
+        let page = makePage(index)
+        pageViewController.setViewControllers([page], direction: direction, animated: true)
+    }
+
     func setPagingEnabled(_ enabled: Bool) {
         pageViewController.dataSource = enabled ? self : nil
-        for subview in pageViewController.view.subviews {
-            guard let scroll = subview as? UIScrollView else { continue }
-            scroll.isScrollEnabled = enabled
-        }
     }
 
     private func makePage(_ index: Int) -> ZoomPageController {
         let page = ZoomPageController(index: index)
+        page.fit = fit
         page.loadImage = { [weak self] in
             await self?.loadImage?(index)
         }
@@ -211,6 +247,7 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
 
 final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     let index: Int
+    var fit: PageFit = .page
     var loadImage: (() async -> UIImage?)?
     var onZoomed: ((Bool) -> Void)?
     var onSingleTap: (() -> Void)?
@@ -218,7 +255,8 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     private let scrollView = UIScrollView()
     private let imageView = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .large)
-    private var didZoomManually = false
+    private var userZoomed = false
+    private var isZooming = false
     private var laidOutSize: CGSize = .zero
 
     init(index: Int) {
@@ -266,28 +304,47 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             let image = await loadImage?()
             spinner.stopAnimating()
             imageView.image = image
-            didZoomManually = false
+            userZoomed = false
             layoutImage(resetZoom: true)
         }
+    }
+
+    func apply(fit: PageFit, resetZoom: Bool) {
+        self.fit = fit
+        if resetZoom {
+            userZoomed = false
+        }
+        layoutImage(resetZoom: resetZoom || !userZoomed)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = scrollView.bounds.size
-        let boundsChanged = laidOutSize != size
-        if boundsChanged {
-            laidOutSize = size
-        }
-        layoutImage(resetZoom: boundsChanged && !didZoomManually)
+        guard size.width > 0, size.height > 0, size != laidOutSize, !isZooming else { return }
+        laidOutSize = size
+        layoutImage(resetZoom: !userZoomed)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        isZooming = true
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerImage()
-        let zoomed = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
-        didZoomManually = zoomed
-        onZoomed?(zoomed)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        isZooming = false
+        let target = fittedScale()
+        let nearFit = abs(scale - target) < 0.05
+        userZoomed = !nearFit
+        if nearFit {
+            scrollView.setZoomScale(target, animated: false)
+        }
+        centerImage()
+        onZoomed?(userZoomed)
     }
 
     @objc private func handleSingleTap() {
@@ -296,28 +353,43 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
         guard imageView.image != nil else { return }
-        let zoomed = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
-        if zoomed {
-            scrollView.setZoomScale(scrollView.minimumZoomScale, animated: true)
+        if userZoomed {
+            userZoomed = false
+            scrollView.setZoomScale(fittedScale(), animated: true)
+            onZoomed?(false)
             return
         }
+        userZoomed = true
+        onZoomed?(true)
         let point = recognizer.location(in: imageView)
-        let target = min(scrollView.minimumZoomScale * 2.5, scrollView.maximumZoomScale)
+        let target = min(fittedScale() * 2.5, scrollView.maximumZoomScale)
         let size = CGSize(width: scrollView.bounds.width / target, height: scrollView.bounds.height / target)
         let origin = CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
         scrollView.zoom(to: CGRect(origin: origin, size: size), animated: true)
     }
 
+    private func fittedScale() -> CGFloat {
+        guard let image = imageView.image, scrollView.bounds.width > 0, scrollView.bounds.height > 0 else { return 1 }
+        let widthScale = scrollView.bounds.width / image.size.width
+        let heightScale = scrollView.bounds.height / image.size.height
+        switch fit {
+        case .page: return min(widthScale, heightScale)
+        case .width: return widthScale
+        case .height: return heightScale
+        }
+    }
+
     private func layoutImage(resetZoom: Bool) {
         guard let image = imageView.image, scrollView.bounds.width > 0, scrollView.bounds.height > 0 else { return }
         imageView.frame = CGRect(origin: .zero, size: image.size)
-        let widthScale = scrollView.bounds.width / image.size.width
-        let heightScale = scrollView.bounds.height / image.size.height
-        let minScale = min(widthScale, heightScale)
-        scrollView.minimumZoomScale = minScale
-        scrollView.maximumZoomScale = max(minScale * 4, 4)
+        let fitScale = fittedScale()
+        let pageScale = min(scrollView.bounds.width / image.size.width, scrollView.bounds.height / image.size.height)
+        scrollView.minimumZoomScale = min(pageScale, fitScale)
+        scrollView.maximumZoomScale = max(fitScale * 5, 5)
         if resetZoom {
-            scrollView.zoomScale = minScale
+            userZoomed = false
+            scrollView.setZoomScale(fitScale, animated: false)
+            onZoomed?(false)
         }
         centerImage()
     }

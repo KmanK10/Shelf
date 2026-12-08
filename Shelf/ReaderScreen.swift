@@ -79,10 +79,25 @@ struct ReaderScreen: View {
     private func load() async {
         do {
             let ready = try await model.prepare(current)
-            let position = await model.resumePosition(for: ready)
             let count = max(ready.pageCount, 1)
-            startPage = min(max(0, position.pageIndex), count - 1)
-            scrollAnchor = position.bookScrollId
+            if let forced = current.forcedPage {
+                startPage = min(max(0, forced), count - 1)
+                scrollAnchor = nil
+            } else if current.beginAtStart {
+                startPage = 0
+                scrollAnchor = nil
+                await model.savePosition(
+                    for: ready,
+                    pageIndex: 0,
+                    pageCount: ready.pageCount,
+                    bookScrollId: nil,
+                    keepScroll: false
+                )
+            } else {
+                let position = await model.resumePosition(for: ready)
+                startPage = min(max(0, position.pageIndex), count - 1)
+                scrollAnchor = position.bookScrollId
+            }
             prepared = ready
             errorMessage = nil
         } catch {
@@ -92,67 +107,3 @@ struct ReaderScreen: View {
     }
 }
 
-struct ReaderToolbar: View {
-    var title: String
-    var subtitle: String
-    var pageLabel: String
-    var showsDirection: Bool
-    var onClose: () -> Void
-    var onPreviousChapter: (() -> Void)?
-    var onNextChapter: (() -> Void)?
-
-    @Environment(ShelfModel.self) private var model
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                }
-                .accessibilityLabel("Close")
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if showsDirection {
-                    Button {
-                        model.readingDirection = model.readingDirection == .leftToRight ? .rightToLeft : .leftToRight
-                    } label: {
-                        Image(systemName: model.readingDirection == .rightToLeft ? "arrow.left" : "arrow.right")
-                            .frame(width: 36, height: 36)
-                    }
-                    .accessibilityLabel(model.readingDirection.title)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            HStack {
-                if let onPreviousChapter {
-                    Button("Previous", action: onPreviousChapter)
-                        .font(.subheadline)
-                }
-                Spacer()
-                Text(pageLabel)
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let onNextChapter {
-                    Button("Next", action: onNextChapter)
-                        .font(.subheadline)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-        }
-        .background(.ultraThinMaterial)
-    }
-}

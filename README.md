@@ -11,12 +11,15 @@ The client was checked against Kavita's OpenAPI document on the `develop` branch
 - API key from the login payload (`apiKey` / the `opds` auth key). If Kavita does not return one, Shelf creates one with `POST /api/Account/create-auth-key`.
 - Server URL, username, password, JWT, refresh token, API key, and a device id live in the iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). They are not written to UserDefaults or other files.
 - Libraries (`GET /api/Library/libraries`), series in a library (`POST /api/Series/v2` with a Libraries filter), volumes and chapters (`GET /api/Series/volumes`).
-- Cover images from `GET /api/Image/series-cover` and `GET /api/Image/library-cover`, authenticated with the API key.
+- Cover images from `GET /api/Image/series-cover`, `GET /api/Image/library-cover`, and `GET /api/Image/chapter-cover`, authenticated with the API key.
 - Continue Reading / On Deck (`POST /api/Series/on-deck`) and resume (`GET /api/Reader/continue-point`).
+- A series lists each chapter with its cover. The chapter page shows the summary, author, publication date, series, genre, and the other metadata Kavita returns. Resume, start from the beginning, mark read or unread (`POST /api/Reader/mark-chapter-read` and `POST /api/Reader/mark-multiple-unread`), and download (`GET /api/Download/chapter`, then the iOS share sheet).
 - Search (`GET /api/Search/search`).
-- Comic and image archives: `GET /api/Reader/chapter-info` then `GET /api/Reader/image`, swipe paging, pinch zoom, double-tap zoom, and a left-to-right or right-to-left option.
-- EPUB via Kavita's book reader (see below).
-- PDF via PDFKit from `GET /api/Reader/pdf`.
+- Comic and image archives: `GET /api/Reader/chapter-info` then `GET /api/Reader/image`, swipe paging, previous and next page, fit page / width / height, pinch zoom that returns to the selected fit, and a left-to-right or right-to-left option.
+- EPUB via Kavita's book reader (see below), with text size, fit width, and the same page controls.
+- PDF via PDFKit from `GET /api/Reader/pdf`, with the same fit modes.
+- Bookmarks stored on Kavita (`POST /api/Reader/bookmark`, `POST /api/Reader/unbookmark`, `GET /api/Reader/series-bookmarks`) and a chapter list while reading.
+- A progress percentage next to the page count.
 - Progress sync back to Kavita, and resume at the saved page.
 - System light and dark mode. The comic and PDF viewers use a black page background.
 
@@ -75,8 +78,8 @@ In Xcode, Product → Test runs the ShelfTests target, which compiles those same
 
 ## Not in this version
 
-- OPDS browsing, bookmarks, annotations, and reading lists
-- Offline downloads
+- OPDS browsing, annotations, and reading lists
+- An offline library. Download hands Kavita’s chapter file to the share sheet.
 - Generating KOReader XPath from an arbitrary scroll position inside an EPUB spine item
 - A bundled EPUB renderer
 

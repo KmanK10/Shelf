@@ -43,13 +43,8 @@ struct HomeView: View {
                             HStack(spacing: 12) {
                                 CoverImage(kind: .library(library.id), symbol: "books.vertical")
                                     .frame(width: 44, height: 64)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(library.displayName)
-                                        .font(.body.weight(.semibold))
-                                    Text(library.displayType)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text(library.displayName)
+                                    .font(.body.weight(.semibold))
                             }
                             .padding(.vertical, 4)
                         }

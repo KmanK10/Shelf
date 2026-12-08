@@ -18,6 +18,10 @@ struct EpubReaderView: View {
     @State private var showsTOC = false
     @State private var saveTask: Task<Void, Never>?
     @State private var didChangePage = false
+    @State private var fit = PageFit.page
+    @State private var textZoom = 1.0
+    @State private var fitToken = 0
+    @State private var loadGeneration = 0
 
     init(launch: ReaderLaunch, startPage: Int, scrollAnchor: String?, onAdvance: @escaping (ReaderLaunch) -> Void) {
         self.launch = launch
@@ -28,55 +32,47 @@ struct EpubReaderView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ReaderToolbar(
-                title: launch.title,
-                subtitle: launch.seriesTitle,
-                pageLabel: "\(currentPage + 1) / \(max(launch.pageCount, 1))",
-                showsDirection: false,
-                onClose: { close() },
-                onPreviousChapter: { Task { await moveChapter(forward: false) } },
-                onNextChapter: { Task { await moveChapter(forward: true) } }
-            )
+        ReaderFrame(
+            launch: launch,
+            pageIndex: $currentPage,
+            pageCount: max(launch.pageCount, 1),
+            showsDirection: false,
+            showsFit: false,
+            fit: $fit,
+            showsTextSize: true,
+            textZoom: $textZoom,
+            onResetFit: { fitToken += 1 },
+            chromeVisible: true,
+            onClose: close,
+            onPreviousChapter: { Task { await moveChapter(forward: false) } },
+            onNextChapter: { Task { await moveChapter(forward: true) } },
+            onContents: chapters.isEmpty ? nil : { showsTOC = true },
+            onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
+        ) {
             ZStack {
                 if isLoading {
                     ProgressView("Loading page")
                 } else if let errorMessage {
                     ContentUnavailableView("Page unavailable", systemImage: "book", description: Text(errorMessage))
                 } else {
-                    EpubWebView(html: html, scrollAnchor: currentPage == startPage ? scrollAnchor : nil) { page in
+                    EpubWebView(
+                        html: html,
+                        scrollAnchor: currentPage == startPage ? scrollAnchor : nil,
+                        pageZoom: textZoom,
+                        fitToken: fitToken
+                    ) { page in
                         guard page != currentPage, page >= 0, page < max(launch.pageCount, 1) else { return }
                         currentPage = page
-                        didChangePage = true
-                        Task { await loadPage() }
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack {
-                Button {
-                    turn(by: -1)
-                } label: {
-                    Label("Previous", systemImage: "chevron.left")
-                }
-                .disabled(currentPage <= 0)
-                Spacer()
-                Button("Contents") { showsTOC = true }
-                    .disabled(chapters.isEmpty)
-                Spacer()
-                Button {
-                    turn(by: 1)
-                } label: {
-                    Label("Next", systemImage: "chevron.right")
-                }
-                .disabled(currentPage >= max(launch.pageCount, 1) - 1)
-            }
-            .labelStyle(.iconOnly)
-            .font(.title3)
-            .padding()
-            .background(.bar)
         }
         .background(Color(.systemBackground))
+        .onChange(of: currentPage) { _, _ in
+            didChangePage = true
+            Task { await loadPage() }
+        }
         .sheet(isPresented: $showsTOC) {
             NavigationStack {
                 List(flattenedChapters, id: \.id) { item in
@@ -84,8 +80,6 @@ struct EpubReaderView: View {
                         showsTOC = false
                         guard item.page != currentPage else { return }
                         currentPage = item.page
-                        didChangePage = true
-                        Task { await loadPage() }
                     }
                 }
                 .navigationTitle("Contents")
@@ -111,23 +105,34 @@ struct EpubReaderView: View {
         flatten(chapters)
     }
 
-    private func turn(by delta: Int) {
-        let next = currentPage + delta
-        guard next >= 0, next < max(launch.pageCount, 1) else { return }
-        currentPage = next
-        didChangePage = true
-        Task { await loadPage() }
+    private func openChapter(_ chapter: Chapter, page: Int?) {
+        onAdvance(model.makeLaunch(
+            chapter: chapter,
+            seriesId: launch.seriesId,
+            libraryId: launch.libraryId,
+            seriesTitle: launch.seriesTitle,
+            formatFallback: launch.format,
+            forcedPage: page
+        ))
     }
 
     private func loadPage() async {
+        loadGeneration += 1
+        let generation = loadGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
         do {
             let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
+            guard generation == loadGeneration else { return }
             html = EpubHTML.document(from: fragment, scheme: model.epubScheme())
             errorMessage = nil
             scheduleSave()
         } catch {
+            guard generation == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -196,6 +201,8 @@ private struct TOCEntry: Identifiable {
 struct EpubWebView: UIViewRepresentable {
     var html: String
     var scrollAnchor: String?
+    var pageZoom: Double
+    var fitToken: Int
     var onJump: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -212,7 +219,9 @@ struct EpubWebView: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.navigationDelegate = context.coordinator
+        webView.pageZoom = CGFloat(pageZoom)
         context.coordinator.anchor = scrollAnchor
+        context.coordinator.fitToken = fitToken
         return webView
     }
 
@@ -223,6 +232,12 @@ struct EpubWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onJump = onJump
         context.coordinator.anchor = scrollAnchor
+        webView.pageZoom = CGFloat(pageZoom)
+        if context.coordinator.fitToken != fitToken {
+            context.coordinator.fitToken = fitToken
+            webView.pageZoom = 1
+            webView.scrollView.setZoomScale(1, animated: false)
+        }
         guard context.coordinator.rendered != html else { return }
         context.coordinator.rendered = html
         webView.loadHTMLString(html, baseURL: nil)
@@ -232,6 +247,7 @@ struct EpubWebView: UIViewRepresentable {
         var onJump: (Int) -> Void
         var rendered = ""
         var anchor: String?
+        var fitToken = 0
 
         init(onJump: @escaping (Int) -> Void) {
             self.onJump = onJump

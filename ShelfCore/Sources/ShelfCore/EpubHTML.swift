@@ -13,7 +13,7 @@ public enum EpubHTML {
         <html>
         <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=4">
         <meta name="color-scheme" content="light dark">
         <style>
           :root { color-scheme: light dark; }

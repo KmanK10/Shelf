@@ -138,6 +138,35 @@ public struct Series: Decodable, Identifiable, Sendable, Equatable {
     }
 }
 
+/// A person or tag from series and chapter metadata. Kavita uses `name` for people and `title` for genres.
+public struct NamedValue: Decodable, Sendable, Equatable {
+    public var id: Int?
+    public var name: String?
+    public var title: String?
+
+    public var label: String {
+        for candidate in [name, title] {
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return ""
+    }
+}
+
+public struct SeriesMetadata: Decodable, Sendable, Equatable {
+    public var summary: String?
+    public var genres: [NamedValue]?
+    public var tags: [NamedValue]?
+    public var writers: [NamedValue]?
+    public var publishers: [NamedValue]?
+    public var releaseYear: Int?
+    public var language: String?
+    public var publicationStatus: Int?
+    public var ageRating: Int?
+}
+
 public struct MangaFile: Decodable, Identifiable, Sendable, Equatable {
     public var id: Int
     public var pages: Int?
@@ -157,6 +186,17 @@ public struct Chapter: Decodable, Identifiable, Sendable, Equatable {
     public var files: [MangaFile]?
     public var minNumber: Double?
     public var range: String?
+    public var summary: String?
+    public var releaseDate: String?
+    public var isbn: String?
+    public var language: String?
+    public var ageRating: Int?
+    public var publicationStatus: Int?
+    public var writers: [NamedValue]?
+    public var publishers: [NamedValue]?
+    public var genres: [NamedValue]?
+    public var tags: [NamedValue]?
+    public var volumeTitle: String?
 
     public var displayTitle: String {
         for candidate in [titleName, title] {
@@ -198,6 +238,37 @@ public struct Chapter: Decodable, Identifiable, Sendable, Equatable {
         }
         return nil
     }
+
+    public var pagesReadCount: Int { pagesRead ?? 0 }
+
+    /// Kavita treats `pagesRead >= pages` as finished.
+    public var isFinished: Bool {
+        pageCount > 0 && pagesReadCount >= pageCount
+    }
+
+    public var canResume: Bool {
+        pagesReadCount > 0 && !isFinished
+    }
+}
+
+public struct PageBookmark: Decodable, Sendable, Equatable {
+    public var id: Int?
+    public var page: Int
+    public var volumeId: Int
+    public var seriesId: Int
+    public var chapterId: Int
+    public var imageOffset: Int?
+    public var xPath: String?
+    public var chapterTitle: String?
+
+    public var listID: String {
+        "\(id ?? 0)-\(chapterId)-\(page)-\(imageOffset ?? 0)"
+    }
+}
+
+public struct DownloadedFile: Sendable {
+    public var data: Data
+    public var filename: String
 }
 
 public struct Volume: Decodable, Identifiable, Sendable, Equatable {

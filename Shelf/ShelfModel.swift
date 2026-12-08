@@ -32,6 +32,8 @@ struct ReaderLaunch: Identifiable, Equatable {
     var format: MangaFormat
     var koreaderHash: String?
     var pageCount: Int
+    var beginAtStart = false
+    var forcedPage: Int?
 
     func replacing(chapter: Chapter, seriesTitle: String) -> ReaderLaunch {
         let format = chapter.resolvedFormat == .unknown ? self.format : chapter.resolvedFormat
@@ -197,20 +199,81 @@ final class ShelfModel {
         }
     }
 
-    func open(chapter: Chapter, series: Series) {
-        let format = chapter.resolvedFormat == .unknown ? series.resolvedFormat : chapter.resolvedFormat
-        activeReader = ReaderLaunch(
-            chapterId: chapter.id,
+    func open(chapter: Chapter, series: Series, fromStart: Bool = false, forcedPage: Int? = nil) {
+        activeReader = makeLaunch(
+            chapter: chapter,
             seriesId: series.id,
-            volumeId: chapter.volumeId ?? 0,
             libraryId: series.resolvedLibraryId,
-            title: chapter.displayTitle,
             seriesTitle: series.displayName,
+            formatFallback: series.resolvedFormat,
+            fromStart: fromStart,
+            forcedPage: forcedPage
+        )
+    }
+
+    func makeLaunch(
+        chapter: Chapter,
+        seriesId: Int,
+        libraryId: Int,
+        seriesTitle: String,
+        formatFallback: MangaFormat,
+        fromStart: Bool = false,
+        forcedPage: Int? = nil
+    ) -> ReaderLaunch {
+        let format = chapter.resolvedFormat == .unknown ? formatFallback : chapter.resolvedFormat
+        readerSyncError = nil
+        return ReaderLaunch(
+            chapterId: chapter.id,
+            seriesId: seriesId,
+            volumeId: chapter.volumeId ?? 0,
+            libraryId: libraryId,
+            title: chapter.displayTitle,
+            seriesTitle: seriesTitle,
             format: format,
             koreaderHash: chapter.koreaderHash,
-            pageCount: chapter.pageCount
+            pageCount: chapter.pageCount,
+            beginAtStart: fromStart,
+            forcedPage: forcedPage
         )
-        readerSyncError = nil
+    }
+
+    func chapter(id: Int) async throws -> Chapter {
+        try await withClient { try await $0.chapter(id: id) }
+    }
+
+    func seriesMetadata(seriesId: Int) async throws -> SeriesMetadata {
+        try await withClient { try await $0.seriesMetadata(seriesId: seriesId) }
+    }
+
+    func seriesBookmarks(seriesId: Int) async throws -> [PageBookmark] {
+        try await withClient { try await $0.bookmarks(seriesId: seriesId) }
+    }
+
+    func addBookmark(seriesId: Int, volumeId: Int, chapterId: Int, page: Int) async throws {
+        try await withClient { try await $0.addBookmark(seriesId: seriesId, volumeId: volumeId, chapterId: chapterId, page: page) }
+    }
+
+    func removeBookmark(_ bookmark: PageBookmark) async throws {
+        try await withClient { try await $0.removeBookmark(bookmark) }
+    }
+
+    func markChapterRead(seriesId: Int, chapterId: Int) async throws {
+        try await withClient { try await $0.markChapterRead(seriesId: seriesId, chapterId: chapterId) }
+    }
+
+    func markChapterUnread(seriesId: Int, chapterId: Int) async throws {
+        try await withClient { try await $0.markChaptersUnread(seriesId: seriesId, chapterIds: [chapterId]) }
+    }
+
+    func downloadChapterFile(_ chapter: Chapter) async throws -> URL {
+        let file = try await withClient { try await $0.downloadChapter(chapterId: chapter.id) }
+        let cleaned = file.filename
+            .components(separatedBy: CharacterSet(charactersIn: "/:\\"))
+            .joined()
+        let filename = cleaned.isEmpty ? "chapter-\(chapter.id)" : cleaned
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try file.data.write(to: url, options: .atomic)
+        return url
     }
 
     func open(hit: SearchHit) async throws {
@@ -344,6 +407,12 @@ final class ShelfModel {
     func libraryImage(libraryId: Int) async -> UIImage? {
         await remoteImage { client, apiKey in
             client.libraryCoverURL(libraryId: libraryId, apiKey: apiKey)
+        }
+    }
+
+    func chapterImage(chapterId: Int) async -> UIImage? {
+        await remoteImage { client, apiKey in
+            client.chapterCoverURL(chapterId: chapterId, apiKey: apiKey)
         }
     }
 

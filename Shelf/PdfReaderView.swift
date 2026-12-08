@@ -1,5 +1,6 @@
 import SwiftUI
 import PDFKit
+import ShelfCore
 
 struct PdfReaderView: View {
     var launch: ReaderLaunch
@@ -14,6 +15,8 @@ struct PdfReaderView: View {
     @State private var isLoading = true
     @State private var didChangePage = false
     @State private var saveTask: Task<Void, Never>?
+    @State private var fit = PageFit.page
+    @State private var textZoom = 1.0
 
     init(launch: ReaderLaunch, startPage: Int, onAdvance: @escaping (ReaderLaunch) -> Void) {
         self.launch = launch
@@ -23,16 +26,23 @@ struct PdfReaderView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ReaderToolbar(
-                title: launch.title,
-                subtitle: launch.seriesTitle,
-                pageLabel: pageLabel,
-                showsDirection: true,
-                onClose: { close() },
-                onPreviousChapter: { Task { await moveChapter(forward: false) } },
-                onNextChapter: { Task { await moveChapter(forward: true) } }
-            )
+        ReaderFrame(
+            launch: launch,
+            pageIndex: $currentPage,
+            pageCount: document?.pageCount ?? max(launch.pageCount, 1),
+            showsDirection: true,
+            showsFit: true,
+            fit: $fit,
+            showsTextSize: false,
+            textZoom: $textZoom,
+            onResetFit: {},
+            chromeVisible: true,
+            onClose: close,
+            onPreviousChapter: { Task { await moveChapter(forward: false) } },
+            onNextChapter: { Task { await moveChapter(forward: true) } },
+            onContents: nil,
+            onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
+        ) {
             ZStack {
                 if isLoading {
                     ProgressView("Loading PDF")
@@ -41,7 +51,8 @@ struct PdfReaderView: View {
                 } else if let document {
                     PDFKitView(
                         document: document,
-                        startPage: startPage,
+                        pageIndex: currentPage,
+                        fit: fit,
                         rightToLeft: model.readingDirection == .rightToLeft
                     ) { page in
                         guard page != currentPage else { return }
@@ -56,15 +67,25 @@ struct PdfReaderView: View {
             .background(Color.black)
         }
         .task { await load() }
+        .onChange(of: currentPage) { _, _ in
+            didChangePage = true
+            scheduleSave()
+        }
         .onDisappear {
             saveTask?.cancel()
             Task { await save() }
         }
     }
 
-    private var pageLabel: String {
-        let count = document?.pageCount ?? launch.pageCount
-        return "\(currentPage + 1) / \(max(count, 1))"
+    private func openChapter(_ chapter: Chapter, page: Int?) {
+        onAdvance(model.makeLaunch(
+            chapter: chapter,
+            seriesId: launch.seriesId,
+            libraryId: launch.libraryId,
+            seriesTitle: launch.seriesTitle,
+            formatFallback: launch.format,
+            forcedPage: page
+        ))
     }
 
     private func load() async {
@@ -127,45 +148,68 @@ struct PdfReaderView: View {
 
 struct PDFKitView: UIViewRepresentable {
     var document: PDFDocument
-    var startPage: Int
+    var pageIndex: Int
+    var fit: PageFit
     var rightToLeft: Bool
     var onPageChange: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onPageChange: onPageChange, startPage: startPage)
+        Coordinator(onPageChange: onPageChange, startPage: pageIndex)
     }
 
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+    func makeUIView(context: Context) -> FittingPDFView {
+        let view = FittingPDFView()
         view.document = document
-        view.autoScales = true
+        view.autoScales = false
         view.displayMode = .singlePage
         view.displayDirection = .horizontal
         view.usePageViewController(true, withViewOptions: nil)
         view.backgroundColor = .black
         view.semanticContentAttribute = rightToLeft ? .forceRightToLeft : .forceLeftToRight
-        let index = min(max(0, startPage), max(document.pageCount - 1, 0))
+        view.fit = fit
+        let index = min(max(0, pageIndex), max(document.pageCount - 1, 0))
         if let page = document.page(at: index) {
             view.go(to: page)
         }
+        view.applyFit()
         NotificationCenter.default.addObserver(
             context.coordinator,
             selector: #selector(Coordinator.pageChanged(_:)),
             name: .PDFViewPageChanged,
             object: view
         )
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.scaleChanged(_:)),
+            name: .PDFViewScaleChanged,
+            object: view
+        )
+        context.coordinator.view = view
         return view
     }
 
-    func updateUIView(_ view: PDFView, context: Context) {
+    func updateUIView(_ view: FittingPDFView, context: Context) {
         context.coordinator.onPageChange = onPageChange
         view.semanticContentAttribute = rightToLeft ? .forceRightToLeft : .forceLeftToRight
+        if view.fit != fit {
+            view.fit = fit
+            view.lockToFit = true
+            view.applyFit()
+        }
+        let index = min(max(0, pageIndex), max(document.pageCount - 1, 0))
+        if let page = document.page(at: index),
+           view.document?.index(for: view.currentPage ?? page) != index {
+            context.coordinator.ignoreNext = true
+            view.go(to: page)
+        }
     }
 
     final class Coordinator: NSObject {
         var onPageChange: (Int) -> Void
         var startPage: Int
         var ignoreFirst = true
+        var ignoreNext = false
+        weak var view: FittingPDFView?
 
         init(onPageChange: @escaping (Int) -> Void, startPage: Int) {
             self.onPageChange = onPageChange
@@ -176,17 +220,64 @@ struct PDFKitView: UIViewRepresentable {
             NotificationCenter.default.removeObserver(self)
         }
 
+        @objc func scaleChanged(_ notification: Notification) {
+            guard let view, !view.applyingFit else { return }
+            view.lockToFit = false
+        }
+
         @objc func pageChanged(_ notification: Notification) {
             guard let view = notification.object as? PDFView,
                   let page = view.currentPage,
                   let document = view.document
             else { return }
             let index = document.index(for: page)
+            if ignoreNext {
+                ignoreNext = false
+                return
+            }
             if ignoreFirst {
                 ignoreFirst = false
                 if index == startPage { return }
             }
             onPageChange(index)
         }
+    }
+}
+
+final class FittingPDFView: PDFView {
+    var fit: PageFit = .page
+    var lockToFit = true
+    var applyingFit = false
+    private var laidOutSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = bounds.size
+        guard size.width > 1, size.height > 1, size != laidOutSize else { return }
+        laidOutSize = size
+        lockToFit = true
+        applyFit()
+    }
+
+    func applyFit() {
+        guard let page = currentPage, bounds.width > 1, bounds.height > 1 else { return }
+        let pageRect = page.bounds(for: displayBox)
+        guard pageRect.width > 0, pageRect.height > 0 else { return }
+        let widthScale = bounds.width / pageRect.width
+        let heightScale = bounds.height / pageRect.height
+        let scale: CGFloat
+        switch fit {
+        case .page: scale = min(widthScale, heightScale)
+        case .width: scale = widthScale
+        case .height: scale = heightScale
+        }
+        applyingFit = true
+        autoScales = false
+        let pageScale = min(widthScale, heightScale)
+        maxScaleFactor = max(scale * 5, pageScale * 5, 5)
+        minScaleFactor = min(minScaleFactor, pageScale, scale, 0.1)
+        scaleFactor = scale
+        minScaleFactor = min(pageScale, scale)
+        applyingFit = false
     }
 }

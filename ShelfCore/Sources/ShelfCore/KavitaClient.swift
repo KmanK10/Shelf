@@ -213,6 +213,95 @@ public actor KavitaClient {
         try await adjacentChapter(path: "Reader/prev-chapter", seriesId: seriesId, volumeId: volumeId, chapterId: chapterId)
     }
 
+    public func seriesMetadata(seriesId: Int) async throws -> SeriesMetadata {
+        let request = try request(path: "Series/metadata", query: [URLQueryItem(name: "seriesId", value: String(seriesId))])
+        let (data, _) = try await perform(request)
+        return try Self.decode(SeriesMetadata.self, from: data)
+    }
+
+    public func bookmarks(chapterId: Int) async throws -> [PageBookmark] {
+        try await bookmarks(path: "Reader/chapter-bookmarks", name: "chapterId", id: chapterId)
+    }
+
+    public func bookmarks(seriesId: Int) async throws -> [PageBookmark] {
+        try await bookmarks(path: "Reader/series-bookmarks", name: "seriesId", id: seriesId)
+    }
+
+    public func addBookmark(seriesId: Int, volumeId: Int, chapterId: Int, page: Int, imageOffset: Int = 0, xPath: String? = nil) async throws {
+        let body = try JSONEncoder().encode(BookmarkBody(
+            page: page,
+            volumeId: volumeId,
+            seriesId: seriesId,
+            chapterId: chapterId,
+            imageOffset: imageOffset,
+            xPath: xPath
+        ))
+        let request = try request(path: "Reader/bookmark", method: "POST", body: body)
+        _ = try await perform(request)
+    }
+
+    public func removeBookmark(_ bookmark: PageBookmark) async throws {
+        let body = try JSONEncoder().encode(BookmarkBody(
+            page: bookmark.page,
+            volumeId: bookmark.volumeId,
+            seriesId: bookmark.seriesId,
+            chapterId: bookmark.chapterId,
+            imageOffset: bookmark.imageOffset ?? 0,
+            xPath: bookmark.xPath
+        ))
+        let request = try request(path: "Reader/unbookmark", method: "POST", body: body)
+        _ = try await perform(request)
+    }
+
+    public func markChapterRead(seriesId: Int, chapterId: Int) async throws {
+        let body = try JSONEncoder().encode(MarkChapterBody(seriesId: seriesId, chapterId: chapterId))
+        let request = try request(path: "Reader/mark-chapter-read", method: "POST", body: body)
+        _ = try await perform(request)
+    }
+
+    public func markChaptersUnread(seriesId: Int, chapterIds: [Int]) async throws {
+        let body = try JSONEncoder().encode(MarkChaptersBody(seriesId: seriesId, volumeIds: [], chapterIds: chapterIds))
+        let request = try request(path: "Reader/mark-multiple-unread", method: "POST", body: body)
+        _ = try await perform(request)
+    }
+
+    public func downloadChapter(chapterId: Int) async throws -> DownloadedFile {
+        let request = try request(path: "Download/chapter", query: [URLQueryItem(name: "chapterId", value: String(chapterId))])
+        let (data, response) = try await perform(request)
+        let filename = Self.suggestedFilename(from: response.value(forHTTPHeaderField: "Content-Disposition"))
+            ?? "chapter-\(chapterId)"
+        return DownloadedFile(data: data, filename: filename)
+    }
+
+    public static func suggestedFilename(from disposition: String?) -> String? {
+        guard let disposition else { return nil }
+        if let star = disposition.range(of: "filename*=") {
+            var value = String(disposition[star.upperBound...])
+            if let semi = value.firstIndex(of: ";") {
+                value = String(value[..<semi])
+            }
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if let encoded = value.split(separator: "''", maxSplits: 1).last {
+                value = String(encoded)
+            }
+            return value.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
+        guard let range = disposition.range(of: "filename=") else { return nil }
+        var value = String(disposition[range.upperBound...])
+        if let semi = value.firstIndex(of: ";") {
+            value = String(value[..<semi])
+        }
+        value = value.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        return value.nilIfEmpty
+    }
+
+    private func bookmarks(path: String, name: String, id: Int) async throws -> [PageBookmark] {
+        let request = try request(path: path, query: [URLQueryItem(name: name, value: String(id))])
+        let (data, _) = try await perform(request)
+        if data.isEmpty { return [] }
+        return try Self.decode([PageBookmark].self, from: data)
+    }
+
     /// Image and PDF URLs are pure functions of the server address and an API key.
     /// The key is an argument so these can be called synchronously from outside the actor.
     public nonisolated func seriesCoverURL(seriesId: Int, apiKey: String) -> URL? {
@@ -240,6 +329,20 @@ public actor KavitaClient {
     public nonisolated func pdfURL(chapterId: Int, apiKey: String) -> URL? {
         address.endpoint("Reader/pdf", query: [
             URLQueryItem(name: "chapterId", value: String(chapterId)),
+            URLQueryItem(name: "apiKey", value: apiKey)
+        ])
+    }
+
+    public nonisolated func chapterCoverURL(chapterId: Int, apiKey: String) -> URL? {
+        address.endpoint("Image/chapter-cover", query: [
+            URLQueryItem(name: "chapterId", value: String(chapterId)),
+            URLQueryItem(name: "apiKey", value: apiKey)
+        ])
+    }
+
+    public nonisolated func volumeCoverURL(volumeId: Int, apiKey: String) -> URL? {
+        address.endpoint("Image/volume-cover", query: [
+            URLQueryItem(name: "volumeId", value: String(volumeId)),
             URLQueryItem(name: "apiKey", value: apiKey)
         ])
     }
@@ -405,6 +508,32 @@ struct LibrarySeriesQuery: Encodable, Equatable {
             limitTo: 0,
             sortOptions: SortOptions(sortField: 1, isAscending: true)
         )
+    }
+}
+
+private struct BookmarkBody: Encodable {
+    var page: Int
+    var volumeId: Int
+    var seriesId: Int
+    var chapterId: Int
+    var imageOffset: Int
+    var xPath: String?
+}
+
+private struct MarkChapterBody: Encodable {
+    var seriesId: Int
+    var chapterId: Int
+}
+
+private struct MarkChaptersBody: Encodable {
+    var seriesId: Int
+    var volumeIds: [Int]
+    var chapterIds: [Int]
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }
 

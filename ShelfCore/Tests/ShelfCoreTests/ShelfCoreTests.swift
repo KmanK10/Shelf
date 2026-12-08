@@ -138,6 +138,7 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(volumes.first?.chapters?.first?.displayTitle, "Opening")
         XCTAssertEqual(volumes.first?.chapters?.first?.koreaderHash, "ABC123")
         XCTAssertEqual(volumes.first?.chapters?.first?.resolvedFormat, .archive)
+        XCTAssertTrue(volumes.first?.chapters?.first?.canResume == true)
 
         let searchJSON = """
         {
@@ -185,6 +186,44 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(koreader.deviceId, "dev")
         XCTAssertEqual(koreader.progress, "3")
         XCTAssertEqual(koreader.timestamp, 1_700_000_000)
+    }
+
+    func testChapterAndSeriesMetadata() throws {
+        let chapter = try JSONDecoder().decode(Chapter.self, from: """
+        {
+          "id": 9,
+          "titleName": "The Left Hand",
+          "summary": "A winter journey.",
+          "releaseDate": "1969-03-01T00:00:00Z",
+          "isbn": "9780441478125",
+          "pages": 300,
+          "pagesRead": 300,
+          "writers": [{ "id": 1, "name": "Ursula K. Le Guin" }],
+          "genres": [{ "id": 4, "title": "Science Fiction" }],
+          "publishers": [{ "id": 2, "name": "Ace" }],
+          "ageRating": 8,
+          "publicationStatus": 2
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(chapter.writers?.first?.label, "Ursula K. Le Guin")
+        XCTAssertEqual(chapter.genres?.first?.label, "Science Fiction")
+        XCTAssertTrue(chapter.isFinished)
+        XCTAssertFalse(chapter.canResume)
+
+        let metadata = try JSONDecoder().decode(SeriesMetadata.self, from: """
+        { "summary": "Series summary", "releaseYear": 1969, "writers": [{ "name": "Le Guin" }], "genres": [{ "title": "Science Fiction" }] }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(metadata.releaseYear, 1969)
+        XCTAssertEqual(metadata.writers?.first?.label, "Le Guin")
+
+        XCTAssertEqual(
+            KavitaClient.suggestedFilename(from: "attachment; filename=\"Left Hand.cbz\""),
+            "Left Hand.cbz"
+        )
+        XCTAssertEqual(
+            KavitaClient.suggestedFilename(from: "attachment; filename*=UTF-8''Left%20Hand.epub"),
+            "Left Hand.epub"
+        )
     }
 
     func testPaginationHeader() throws {

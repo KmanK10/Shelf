@@ -1,0 +1,324 @@
+import SwiftUI
+import UIKit
+import ShelfCore
+
+enum PageFit: String, CaseIterable, Identifiable {
+    case page
+    case width
+    case height
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .page: return "Fit page"
+        case .width: return "Fit width"
+        case .height: return "Fit height"
+        }
+    }
+}
+
+struct SharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    var url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Top and bottom reader bars, plus Kavita bookmarks and the chapter list.
+struct ReaderFrame<Content: View>: View {
+    var launch: ReaderLaunch
+    @Binding var pageIndex: Int
+    var pageCount: Int
+    var showsDirection: Bool
+    var showsFit: Bool
+    @Binding var fit: PageFit
+    var showsTextSize: Bool
+    @Binding var textZoom: Double
+    var onResetFit: () -> Void
+    var chromeVisible: Bool
+    var onClose: () -> Void
+    var onPreviousChapter: () -> Void
+    var onNextChapter: () -> Void
+    var onContents: (() -> Void)?
+    var onOpenChapter: (Chapter, Int?) -> Void
+    @ViewBuilder var content: () -> Content
+
+    @Environment(ShelfModel.self) private var model
+    @State private var bookmarks: [PageBookmark] = []
+    @State private var showsBookmarks = false
+    @State private var showsChapters = false
+    @State private var actionError: String?
+
+    private var count: Int { max(pageCount, 1) }
+
+    private var percentText: String {
+        let pct = Int((Double(pageIndex + 1) / Double(count) * 100).rounded())
+        return "\(min(100, max(1, pct)))%"
+    }
+
+    private var currentBookmark: PageBookmark? {
+        bookmarks.first { $0.chapterId == launch.chapterId && $0.page == pageIndex && ($0.imageOffset ?? 0) == 0 }
+    }
+
+    var body: some View {
+        content()
+            .overlay(alignment: .top) {
+                if chromeVisible {
+                    topBar
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if chromeVisible {
+                    bottomBar
+                }
+            }
+            .sheet(isPresented: $showsBookmarks) {
+                BookmarksSheet(bookmarks: bookmarks) { bookmark in
+                    showsBookmarks = false
+                    jump(to: bookmark)
+                }
+            }
+            .sheet(isPresented: $showsChapters) {
+                ChaptersSheet(seriesId: launch.seriesId, currentChapterId: launch.chapterId) { chapter in
+                    showsChapters = false
+                    guard chapter.id != launch.chapterId else { return }
+                    onOpenChapter(chapter, nil)
+                }
+            }
+            .alert("Couldn’t update Kavita", isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(actionError ?? "")
+            }
+            .task(id: launch.chapterId) {
+                await reloadBookmarks()
+            }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Close")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(launch.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(launch.seriesTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Menu {
+                if showsFit {
+                    Picker("Fit", selection: $fit) {
+                        ForEach(PageFit.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                }
+                if showsTextSize {
+                    Button("Smaller text") { textZoom = max(0.8, textZoom - 0.15) }
+                    Button("Default text") { textZoom = 1; onResetFit() }
+                    Button("Larger text") { textZoom = min(1.6, textZoom + 0.15) }
+                    Button("Fit width") { textZoom = 1; onResetFit() }
+                }
+                Button(currentBookmark == nil ? "Bookmark Page" : "Remove Bookmark") {
+                    toggleBookmark()
+                }
+                Button("Bookmarks") { showsBookmarks = true }
+                Button("Chapters") { showsChapters = true }
+                if let onContents {
+                    Button("Contents", action: onContents)
+                }
+                if showsDirection {
+                    Button(model.readingDirection == .rightToLeft ? "Left to right" : "Right to left") {
+                        model.readingDirection = model.readingDirection == .leftToRight ? .rightToLeft : .leftToRight
+                    }
+                }
+                Divider()
+                Button("Previous chapter", action: onPreviousChapter)
+                Button("Next chapter", action: onNextChapter)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Reader actions")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            Button {
+                pageIndex = max(0, pageIndex - 1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 44, height: 36)
+            }
+            .disabled(pageIndex <= 0)
+            .accessibilityLabel("Previous page")
+            Spacer()
+            Text("\(percentText) · \(pageIndex + 1) / \(count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                pageIndex = min(count - 1, pageIndex + 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .frame(width: 44, height: 36)
+            }
+            .disabled(pageIndex >= count - 1)
+            .accessibilityLabel("Next page")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private func toggleBookmark() {
+        Task {
+            do {
+                if let currentBookmark {
+                    try await model.removeBookmark(currentBookmark)
+                } else {
+                    try await model.addBookmark(
+                        seriesId: launch.seriesId,
+                        volumeId: launch.volumeId,
+                        chapterId: launch.chapterId,
+                        page: pageIndex
+                    )
+                }
+                await reloadBookmarks()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func reloadBookmarks() async {
+        bookmarks = (try? await model.seriesBookmarks(seriesId: launch.seriesId)) ?? []
+    }
+
+    private func jump(to bookmark: PageBookmark) {
+        if bookmark.chapterId == launch.chapterId {
+            pageIndex = min(max(0, bookmark.page), count - 1)
+            return
+        }
+        Task {
+            guard let chapter = try? await model.chapter(id: bookmark.chapterId) else { return }
+            onOpenChapter(chapter, bookmark.page)
+        }
+    }
+}
+
+private struct BookmarksSheet: View {
+    var bookmarks: [PageBookmark]
+    var onSelect: (PageBookmark) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if bookmarks.isEmpty {
+                    ContentUnavailableView("No bookmarks", systemImage: "bookmark", description: Text("Bookmark a page from the reader menu. Kavita keeps it with this series."))
+                } else {
+                    List(bookmarks, id: \.listID) { bookmark in
+                        Button {
+                            onSelect(bookmark)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bookmark.chapterTitle?.isEmpty == false ? bookmark.chapterTitle! : "Page \(bookmark.page + 1)")
+                                    .foregroundStyle(.primary)
+                                Text("Page \(bookmark.page + 1)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Bookmarks")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct ChaptersSheet: View {
+    var seriesId: Int
+    var currentChapterId: Int
+    var onSelect: (Chapter) -> Void
+
+    @Environment(ShelfModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var volumes: [Volume] = []
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red)
+                }
+                ForEach(volumes) { volume in
+                    Section(volume.displayTitle) {
+                        ForEach(volume.chapters ?? []) { chapter in
+                            Button {
+                                onSelect(chapter)
+                            } label: {
+                                HStack {
+                                    Text(chapter.displayTitle)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if chapter.id == currentChapterId {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Chapters")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .task {
+                do {
+                    volumes = try await model.volumes(seriesId: seriesId)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}

@@ -151,25 +151,17 @@ struct ChapterDetailView: View {
         }
     }
 
+    private var isDownloading: Bool {
+        model.isDownloading(chapterId: detail.id)
+    }
+
+    private var downloadFraction: Double {
+        model.downloadProgress(chapterId: detail.id) ?? 0
+    }
+
     @ViewBuilder
     private var downloadButton: some View {
-        if model.isDownloading(chapterId: detail.id) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Downloading")
-                        .font(.body.weight(.semibold))
-                    Spacer()
-                    Text("\(Int(((model.downloadProgress(chapterId: detail.id) ?? 0) * 100).rounded()))%")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                ProgressView(value: model.downloadProgress(chapterId: detail.id) ?? 0)
-            }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        } else if model.isDownloaded(chapterId: detail.id) {
+        if model.isDownloaded(chapterId: detail.id), !isDownloading {
             Button {
                 Task { await removeDownload() }
             } label: {
@@ -180,13 +172,30 @@ struct ChapterDetailView: View {
             .disabled(isWorking)
         } else {
             Button {
-                Task { await download() }
+                errorMessage = nil
+                model.toggleChapterDownload(detail, series: series, accountId: accountId)
             } label: {
-                Label("Download", systemImage: "square.and.arrow.down")
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 10) {
+                    if isDownloading {
+                        ProgressView(value: downloadFraction)
+                            .progressViewStyle(.circular)
+                        Text("Cancel Download")
+                            .font(.body.weight(.semibold))
+                        Spacer(minLength: 0)
+                        Text("\(Int((downloadFraction * 100).rounded()))%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("Download", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .disabled(isWorking)
+            .accessibilityLabel(isDownloading ? "Cancel download" : "Download")
+            .accessibilityValue(isDownloading ? "\(Int((downloadFraction * 100).rounded())) percent" : "")
         }
     }
 
@@ -241,15 +250,6 @@ struct ChapterDetailView: View {
             if let fresh = try? await model.chapter(accountId: accountId, id: detail.id) {
                 detail = fresh
             }
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func download() async {
-        do {
-            _ = try await model.downloadChapter(detail, series: series, accountId: accountId)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

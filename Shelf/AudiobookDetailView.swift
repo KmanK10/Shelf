@@ -10,11 +10,20 @@ struct AudiobookDetailView: View {
     @State private var detail: AbsLibraryItem
     @State private var errorMessage: String?
     @State private var isWorking = false
+    @State private var isLoadingDetail = false
 
     init(accountId: String, item: AbsLibraryItem) {
         self.accountId = accountId
         self.item = item
         _detail = State(initialValue: item)
+    }
+
+    private var isDownloading: Bool {
+        model.isAbsDownloading(itemId: detail.id)
+    }
+
+    private var downloadFraction: Double {
+        model.downloadProgress(absItemId: detail.id) ?? 0
     }
 
     var body: some View {
@@ -100,6 +109,12 @@ struct AudiobookDetailView: View {
                     downloadButton
                 }
 
+                if isLoadingDetail && detail.summary.isEmpty && trackCountText == nil {
+                    ProgressView("Loading details")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+
                 if !detail.summary.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Summary")
@@ -142,30 +157,14 @@ struct AudiobookDetailView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
-        .task {
+        .task(id: item.id) {
             await load()
         }
     }
 
     @ViewBuilder
     private var downloadButton: some View {
-        if model.isAbsDownloading(itemId: detail.id) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Downloading")
-                        .font(.body.weight(.semibold))
-                    Spacer()
-                    Text("\(Int(((model.downloadProgress(absItemId: detail.id) ?? 0) * 100).rounded()))%")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                ProgressView(value: model.downloadProgress(absItemId: detail.id) ?? 0)
-            }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        } else if model.isAbsDownloaded(itemId: detail.id) {
+        if model.isAbsDownloaded(itemId: detail.id), !isDownloading {
             Button {
                 Task { await removeDownload() }
             } label: {
@@ -176,13 +175,30 @@ struct AudiobookDetailView: View {
             .disabled(isWorking)
         } else {
             Button {
-                Task { await download() }
+                errorMessage = nil
+                model.toggleAbsDownload(detail, accountId: accountId)
             } label: {
-                Label("Download", systemImage: "square.and.arrow.down")
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 10) {
+                    if isDownloading {
+                        ProgressView(value: downloadFraction)
+                            .progressViewStyle(.circular)
+                        Text("Cancel Download")
+                            .font(.body.weight(.semibold))
+                        Spacer(minLength: 0)
+                        Text("\(Int((downloadFraction * 100).rounded()))%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("Download", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .disabled(isWorking)
+            .accessibilityLabel(isDownloading ? "Cancel download" : "Download")
+            .accessibilityValue(isDownloading ? "\(Int((downloadFraction * 100).rounded())) percent" : "")
         }
     }
 
@@ -212,8 +228,16 @@ struct AudiobookDetailView: View {
     }
 
     private func load() async {
-        if let fresh = try? await model.absItem(accountId: accountId, itemId: item.id) {
-            detail = fresh
+        isLoadingDetail = true
+        defer { isLoadingDetail = false }
+        do {
+            // Always pull the expanded item so library list rows match Continue Listening → Go to Book.
+            detail = try await model.absItem(accountId: accountId, itemId: item.id)
+            errorMessage = nil
+        } catch {
+            if detail.summary.isEmpty {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -222,18 +246,7 @@ struct AudiobookDetailView: View {
         defer { isWorking = false }
         do {
             try await model.markAbsFinished(accountId: accountId, itemId: detail.id, finished: finished)
-            if let fresh = try? await model.absItem(accountId: accountId, itemId: detail.id) {
-                detail = fresh
-            }
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func download() async {
-        do {
-            _ = try await model.downloadAbsItem(detail, accountId: accountId)
+            detail = try await model.absItem(accountId: accountId, itemId: detail.id)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -312,6 +325,7 @@ struct AudiobookMenu: View {
     var onMarkUnfinished: () -> Void
     var onDownload: () -> Void
     var onRemoveDownload: () -> Void
+    var onCancelDownload: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -326,7 +340,13 @@ struct AudiobookMenu: View {
                 Button("Mark as Unfinished", action: onMarkUnfinished)
             }
             if isDownloading {
-                Text("Downloading…")
+                Button("Cancel Download", role: .destructive) {
+                    if let onCancelDownload {
+                        onCancelDownload()
+                    } else {
+                        onDownload()
+                    }
+                }
             } else if isDownloaded {
                 Button("Remove Download", role: .destructive, action: onRemoveDownload)
             } else {
@@ -345,7 +365,6 @@ struct AudiobookMenu: View {
             }
         }
         .buttonStyle(.borderless)
-        .disabled(isDownloading)
         .accessibilityLabel("Actions")
     }
 }

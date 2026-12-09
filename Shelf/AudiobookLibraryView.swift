@@ -13,13 +13,14 @@ struct AudiobookLibraryView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var isWorking = false
+    @State private var detailItem: AbsLibraryItem?
 
     var body: some View {
         List {
             ForEach(items) { item in
                 HStack(spacing: 12) {
-                    NavigationLink {
-                        AudiobookDetailView(accountId: accountId, item: item)
+                    Button {
+                        detailItem = item
                     } label: {
                         HStack(spacing: 12) {
                             AbsCoverImage(accountId: accountId, itemId: item.id)
@@ -40,8 +41,12 @@ struct AudiobookLibraryView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
                     }
+                    .buttonStyle(.plain)
                     AudiobookMenu(
                         item: item,
                         isDownloaded: model.isAbsDownloaded(itemId: item.id),
@@ -54,9 +59,11 @@ struct AudiobookLibraryView: View {
                     } onMarkUnfinished: {
                         Task { await mark(item, finished: false) }
                     } onDownload: {
-                        Task { await download(item) }
+                        model.toggleAbsDownload(item, accountId: accountId)
                     } onRemoveDownload: {
                         Task { await removeDownload(item) }
+                    } onCancelDownload: {
+                        model.cancelAbsDownload(itemId: item.id)
                     }
                 }
             }
@@ -69,6 +76,9 @@ struct AudiobookLibraryView: View {
             }
         }
         .navigationTitle(library.name)
+        .navigationDestination(item: $detailItem) { item in
+            AudiobookDetailView(accountId: accountId, item: item)
+        }
         .overlay {
             if (isLoading && items.isEmpty) || isWorking {
                 ProgressView(isWorking ? "Working" : "")
@@ -131,14 +141,6 @@ struct AudiobookLibraryView: View {
         do {
             try await model.markAbsFinished(accountId: accountId, itemId: item.id, finished: finished)
             await reload()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func download(_ item: AbsLibraryItem) async {
-        do {
-            _ = try await model.downloadAbsItem(item, accountId: accountId)
         } catch {
             errorMessage = error.localizedDescription
         }

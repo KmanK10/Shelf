@@ -72,9 +72,11 @@ struct SeriesDetailView: View {
                     } onMarkUnread: {
                         Task { await mark(item.chapter, read: false) }
                     } onDownload: {
-                        Task { await download(item.chapter) }
+                        model.toggleChapterDownload(item.chapter, series: series, accountId: accountId)
                     } onRemoveDownload: {
                         Task { await removeDownload(item.chapter) }
+                    } onCancelDownload: {
+                        model.cancelChapterDownload(chapterId: item.chapter.id)
                     }
                 }
             }
@@ -137,14 +139,6 @@ struct SeriesDetailView: View {
         }
     }
 
-    private func download(_ chapter: Chapter) async {
-        do {
-            _ = try await model.downloadChapter(chapter, series: series, accountId: accountId)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     private func removeDownload(_ chapter: Chapter) async {
         do {
             try model.removeDownload(chapterId: chapter.id)
@@ -164,6 +158,7 @@ struct ChapterMenu: View {
     var onMarkUnread: () -> Void
     var onDownload: () -> Void
     var onRemoveDownload: () -> Void
+    var onCancelDownload: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -178,7 +173,13 @@ struct ChapterMenu: View {
                 Button("Mark as Unread", action: onMarkUnread)
             }
             if isDownloading {
-                Text("Downloading…")
+                Button("Cancel Download", role: .destructive) {
+                    if let onCancelDownload {
+                        onCancelDownload()
+                    } else {
+                        onDownload()
+                    }
+                }
             } else if isDownloaded {
                 Button("Remove Download", role: .destructive, action: onRemoveDownload)
             } else {
@@ -197,7 +198,6 @@ struct ChapterMenu: View {
             }
         }
         .buttonStyle(.borderless)
-        .disabled(isDownloading)
         .accessibilityLabel("Actions")
     }
 }

@@ -233,7 +233,9 @@ struct HomeView: View {
     @ViewBuilder
     private func absDownloadMenuButton(for entry: SourcedListeningItem) -> some View {
         if model.isAbsDownloading(itemId: entry.item.id) {
-            Text("Downloading…")
+            Button("Cancel Download", role: .destructive) {
+                model.cancelAbsDownload(itemId: entry.item.id)
+            }
         } else if model.isAbsDownloaded(itemId: entry.item.id) {
             Button("Remove Download", role: .destructive) {
                 do {
@@ -244,7 +246,7 @@ struct HomeView: View {
             }
         } else {
             Button("Download") {
-                Task { await downloadListening(entry) }
+                model.toggleAbsDownload(entry.item, accountId: entry.accountId)
             }
         }
     }
@@ -257,25 +259,20 @@ struct HomeView: View {
         }
     }
 
-    private func downloadListening(_ entry: SourcedListeningItem) async {
-        do {
-            _ = try await model.downloadAbsItem(entry.item, accountId: entry.accountId)
-        } catch {
-            actionError = error.localizedDescription
-        }
-    }
-
     @ViewBuilder
     private func downloadMenuButton(for entry: SourcedSeries) -> some View {
-        if let item = model.downloads.first(where: {
+        if let active = model.activeDownloads.first(where: {
+            guard case .chapter(_, let seriesId, _) = $0.kind else { return false }
+            return seriesId == entry.series.id && $0.accountId == entry.accountId
+        }), case .chapter(let chapterId, _, _) = active.kind {
+            Button("Cancel Download", role: .destructive) {
+                model.cancelChapterDownload(chapterId: chapterId)
+            }
+        } else if model.downloads.contains(where: {
             $0.seriesId == entry.series.id && ($0.accountId == nil || $0.accountId == entry.accountId)
         }) {
-            if model.isDownloading(chapterId: item.chapterId) {
-                Text("Downloading…")
-            } else {
-                Button("Remove Download", role: .destructive) {
-                    Task { await downloadContinuePoint(entry) }
-                }
+            Button("Remove Download", role: .destructive) {
+                Task { await downloadContinuePoint(entry) }
             }
         } else {
             Button("Download") {
@@ -319,10 +316,12 @@ struct HomeView: View {
     private func downloadContinuePoint(_ entry: SourcedSeries) async {
         do {
             let chapter = try await model.chapterForContinue(accountId: entry.accountId, seriesId: entry.series.id)
-            if model.isDownloaded(chapterId: chapter.id) {
+            if model.isDownloading(chapterId: chapter.id) {
+                model.cancelChapterDownload(chapterId: chapter.id)
+            } else if model.isDownloaded(chapterId: chapter.id) {
                 try model.removeDownload(chapterId: chapter.id)
             } else {
-                _ = try await model.downloadChapter(chapter, series: entry.series, accountId: entry.accountId)
+                model.toggleChapterDownload(chapter, series: entry.series, accountId: entry.accountId)
             }
         } catch {
             actionError = error.localizedDescription

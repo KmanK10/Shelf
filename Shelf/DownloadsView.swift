@@ -114,28 +114,40 @@ struct DownloadsView: View {
     }
 
     private func activeRow(_ item: ActiveDownload) -> some View {
-        HStack(spacing: 12) {
-            activeCover(item)
-                .opacity(0.55)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(item.title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(item.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
-                ProgressView(value: item.progress)
-                Text("Downloading · \(Int((item.progress * 100).rounded()))%")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        Button {
+            model.cancelActiveDownload(item)
+        } label: {
+            HStack(spacing: 12) {
+                activeCover(item)
+                    .opacity(0.55)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(item.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                    HStack(spacing: 10) {
+                        ProgressView(value: model.downloadProgressById[item.id] ?? item.progress)
+                            .progressViewStyle(.circular)
+                        Text("Downloading · \(Int(((model.downloadProgressById[item.id] ?? item.progress) * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Tap to cancel")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(.vertical, 2)
+            .opacity(0.85)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 2)
-        .opacity(0.85)
-        .allowsHitTesting(false)
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.title), downloading \(Int((item.progress * 100).rounded())) percent")
+        .accessibilityLabel("\(item.title), downloading \(Int(((model.downloadProgressById[item.id] ?? item.progress) * 100).rounded())) percent")
+        .accessibilityHint("Cancels the download")
     }
 
     @ViewBuilder

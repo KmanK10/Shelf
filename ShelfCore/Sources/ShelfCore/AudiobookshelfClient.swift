@@ -68,7 +68,8 @@ public actor AudiobookshelfClient {
                 URLQueryItem(name: "limit", value: String(limit)),
                 URLQueryItem(name: "page", value: String(page)),
                 URLQueryItem(name: "sort", value: "media.metadata.title"),
-                URLQueryItem(name: "minified", value: "0")
+                URLQueryItem(name: "minified", value: "0"),
+                URLQueryItem(name: "include", value: "progress")
             ]
         )
         let (data, _) = try await perform(request)
@@ -78,7 +79,10 @@ public actor AudiobookshelfClient {
     public func item(id: String) async throws -> AbsLibraryItem {
         let request = try apiRequest(
             path: "items/\(id)",
-            query: [URLQueryItem(name: "expanded", value: "1")]
+            query: [
+                URLQueryItem(name: "expanded", value: "1"),
+                URLQueryItem(name: "include", value: "progress")
+            ]
         )
         let (data, _) = try await perform(request)
         return try AbsHTTP.decode(AbsLibraryItem.self, from: data)

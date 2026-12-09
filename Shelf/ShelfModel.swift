@@ -155,6 +155,8 @@ final class ShelfModel {
     private(set) var absDownloads: [AbsDownloadItem] = []
     private(set) var downloadingAbsItemIds: Set<String> = []
     private(set) var activeDownloads: [ActiveDownload] = []
+    /// Live fractions keyed by active-download id (`abs:…` / `chapter:…`) for reliable UI updates.
+    private(set) var downloadProgressById: [String: Double] = [:]
     private(set) var isOnline = true
 
     var hasKavitaAccounts: Bool { accounts.contains { $0.kind == .kavita } }
@@ -201,6 +203,7 @@ final class ShelfModel {
     @ObservationIgnored private let epubResources = NSCache<NSURL, EpubResourceSchemeHandler.CacheEntry>()
     @ObservationIgnored private var bookPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var imagePrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathQueue = DispatchQueue(label: "com.kiefermenard.shelf.network")
 
@@ -457,20 +460,57 @@ final class ShelfModel {
     }
 
     func downloadProgress(absItemId: String) -> Double? {
-        activeDownloads.first(where: {
-            if case .abs(let id) = $0.kind { return id == absItemId }
-            return false
-        })?.progress
+        downloadProgressById["abs:\(absItemId)"]
+    }
+
+    /// Starts an audiobook download, or cancels it if one is already running for this item.
+    func toggleAbsDownload(_ item: AbsLibraryItem, accountId: String) {
+        let activeId = "abs:\(item.id)"
+        if downloadTasks[activeId] != nil || downloadingAbsItemIds.contains(item.id) {
+            cancelAbsDownload(itemId: item.id)
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.performAbsDownload(item, accountId: accountId, activeId: activeId)
+            } catch is CancellationError {
+                // Cancelled by the user.
+            } catch {
+                // Surface via the call site if needed; Downloads tab just clears the row.
+            }
+        }
+        downloadTasks[activeId] = task
+    }
+
+    func cancelAbsDownload(itemId: String) {
+        let activeId = "abs:\(itemId)"
+        downloadTasks[activeId]?.cancel()
+        downloadTasks[activeId] = nil
+        downloadingAbsItemIds.remove(itemId)
+        endActiveDownload(id: activeId)
     }
 
     @discardableResult
     func downloadAbsItem(_ item: AbsLibraryItem, accountId: String) async throws -> AbsDownloadItem {
+        let activeId = "abs:\(item.id)"
+        if downloadTasks[activeId] != nil || downloadingAbsItemIds.contains(item.id) {
+            cancelAbsDownload(itemId: item.id)
+            throw CancellationError()
+        }
+        return try await performAbsDownload(item, accountId: accountId, activeId: activeId)
+    }
+
+    private func performAbsDownload(
+        _ item: AbsLibraryItem,
+        accountId: String,
+        activeId: String
+    ) async throws -> AbsDownloadItem {
         guard !downloadingAbsItemIds.contains(item.id) else {
             if let existing = AbsDownloadStore.item(itemId: item.id) { return existing }
             throw KavitaError.transport("That download is already in progress.")
         }
         downloadingAbsItemIds.insert(item.id)
-        let activeId = "abs:\(item.id)"
         beginActiveDownload(
             ActiveDownload(
                 id: activeId,
@@ -483,10 +523,12 @@ final class ShelfModel {
         )
         defer {
             downloadingAbsItemIds.remove(item.id)
+            downloadTasks[activeId] = nil
             endActiveDownload(id: activeId)
         }
 
-        let detailed = (try? await absItem(accountId: accountId, itemId: item.id)) ?? item
+        try Task.checkCancellation()
+        let detailed = try await absItem(accountId: accountId, itemId: item.id)
         let files = detailed.media?.audioFiles ?? []
         guard !files.isEmpty else {
             throw KavitaError.transport("This audiobook has no downloadable audio files.")
@@ -505,6 +547,7 @@ final class ShelfModel {
         var cursor: Double = 0
         let total = Double(downloadable.count)
         for (offset, file) in downloadable.enumerated() {
+            try Task.checkCancellation()
             let fileId = file.ino!
             let baseProgress = Double(offset) / total
             let data = try await withAbsClient(accountId: accountId) {
@@ -514,6 +557,7 @@ final class ShelfModel {
                     }
                 }
             }
+            try Task.checkCancellation()
             let ext = file.metadata?.ext?.trimmingCharacters(in: CharacterSet(charactersIn: "."))
             let base = file.metadata?.filename?.isEmpty == false
                 ? file.metadata!.filename!
@@ -840,20 +884,67 @@ final class ShelfModel {
     }
 
     func downloadProgress(chapterId: Int) -> Double? {
-        activeDownloads.first(where: {
-            if case .chapter(let id, _, _) = $0.kind { return id == chapterId }
-            return false
-        })?.progress
+        downloadProgressById["chapter:\(chapterId)"]
+    }
+
+    /// Starts a chapter download, or cancels it if one is already running for this chapter.
+    func toggleChapterDownload(_ chapter: Chapter, series: Series, accountId: String) {
+        let activeId = "chapter:\(chapter.id)"
+        if downloadTasks[activeId] != nil || downloadingChapterIds.contains(chapter.id) {
+            cancelChapterDownload(chapterId: chapter.id)
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.performChapterDownload(chapter, series: series, accountId: accountId, activeId: activeId)
+            } catch is CancellationError {
+                // Cancelled by the user.
+            } catch {
+                // Call sites that need errors still use downloadChapter.
+            }
+        }
+        downloadTasks[activeId] = task
+    }
+
+    func cancelChapterDownload(chapterId: Int) {
+        let activeId = "chapter:\(chapterId)"
+        downloadTasks[activeId]?.cancel()
+        downloadTasks[activeId] = nil
+        downloadingChapterIds.remove(chapterId)
+        endActiveDownload(id: activeId)
+    }
+
+    func cancelActiveDownload(_ download: ActiveDownload) {
+        switch download.kind {
+        case .chapter(let id, _, _):
+            cancelChapterDownload(chapterId: id)
+        case .abs(let itemId):
+            cancelAbsDownload(itemId: itemId)
+        }
     }
 
     @discardableResult
     func downloadChapter(_ chapter: Chapter, series: Series, accountId: String) async throws -> DownloadItem {
+        let activeId = "chapter:\(chapter.id)"
+        if downloadTasks[activeId] != nil || downloadingChapterIds.contains(chapter.id) {
+            cancelChapterDownload(chapterId: chapter.id)
+            throw CancellationError()
+        }
+        return try await performChapterDownload(chapter, series: series, accountId: accountId, activeId: activeId)
+    }
+
+    private func performChapterDownload(
+        _ chapter: Chapter,
+        series: Series,
+        accountId: String,
+        activeId: String
+    ) async throws -> DownloadItem {
         guard !downloadingChapterIds.contains(chapter.id) else {
             if let existing = DownloadStore.item(chapterId: chapter.id) { return existing }
             throw KavitaError.transport("That download is already in progress.")
         }
         downloadingChapterIds.insert(chapter.id)
-        let activeId = "chapter:\(chapter.id)"
         beginActiveDownload(
             ActiveDownload(
                 id: activeId,
@@ -866,9 +957,11 @@ final class ShelfModel {
         )
         defer {
             downloadingChapterIds.remove(chapter.id)
+            downloadTasks[activeId] = nil
             endActiveDownload(id: activeId)
         }
 
+        try Task.checkCancellation()
         var pageIndex = max(0, chapter.pagesReadCount)
         var scroll: String?
         if isOnline {
@@ -884,6 +977,7 @@ final class ShelfModel {
             pageIndex = position.pageIndex
             scroll = position.bookScrollId
         }
+        try Task.checkCancellation()
         let file = try await withClient(accountId: accountId) {
             try await $0.downloadChapter(chapterId: chapter.id) { [weak self] fraction in
                 Task { @MainActor in
@@ -891,6 +985,7 @@ final class ShelfModel {
                 }
             }
         }
+        try Task.checkCancellation()
         let label = account(id: accountId)?.accountLabel
         let item = try DownloadStore.save(
             chapter: chapter,
@@ -906,17 +1001,24 @@ final class ShelfModel {
     }
 
     private func beginActiveDownload(_ download: ActiveDownload) {
-        activeDownloads.removeAll { $0.id == download.id }
-        activeDownloads.insert(download, at: 0)
+        var next = activeDownloads.filter { $0.id != download.id }
+        next.insert(download, at: 0)
+        activeDownloads = next
+        downloadProgressById[download.id] = download.progress
     }
 
     private func updateActiveDownload(id: String, progress: Double) {
+        let clamped = min(max(progress, 0), 1)
+        downloadProgressById[id] = clamped
         guard let index = activeDownloads.firstIndex(where: { $0.id == id }) else { return }
-        activeDownloads[index].progress = min(max(progress, 0), 1)
+        var next = activeDownloads
+        next[index].progress = clamped
+        activeDownloads = next
     }
 
     private func endActiveDownload(id: String) {
-        activeDownloads.removeAll { $0.id == id }
+        activeDownloads = activeDownloads.filter { $0.id != id }
+        downloadProgressById[id] = nil
     }
 
     func removeDownload(_ item: DownloadItem) throws {

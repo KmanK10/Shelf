@@ -240,8 +240,15 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
             pageViewController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         pageViewController.didMove(toParent: self)
+        configurePageScrollView()
         let first = makePage(startPage)
         pageViewController.setViewControllers([first], direction: .forward, animated: false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // The internal pager scroll view can appear after the first layout pass.
+        configurePageScrollView()
     }
 
     func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
@@ -291,10 +298,20 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
 
     func setPagingEnabled(_ enabled: Bool) {
         pageViewController.dataSource = enabled ? self : nil
+        configurePageScrollView(isScrollEnabled: enabled)
+    }
+
+    /// Page turns are one-finger only so a two-finger pinch reaches ZoomPageController.
+    private func configurePageScrollView(isScrollEnabled: Bool? = nil) {
         for subview in pageViewController.view.subviews {
             guard let scroll = subview as? UIScrollView else { continue }
-            scroll.isScrollEnabled = enabled
+            if let isScrollEnabled {
+                scroll.isScrollEnabled = isScrollEnabled
+            }
             scroll.pinchGestureRecognizer?.isEnabled = false
+            scroll.panGestureRecognizer.maximumNumberOfTouches = 1
+            scroll.canCancelContentTouches = false
+            scroll.delaysContentTouches = false
         }
     }
 
@@ -338,7 +355,7 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
     }
 }
 
-final class ZoomPageController: UIViewController, UIScrollViewDelegate {
+final class ZoomPageController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let index: Int
     var fit: PageFit = .page
     var loadImage: (() async -> UIImage?)?
@@ -361,6 +378,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     private var displaySize: CGSize = .zero
     /// Frozen while pinching so mid-gesture inset changes don’t “snap” the letterbox.
     private var insetsAtZoomStart: UIEdgeInsets = .zero
+    private var pinchBaseScale: CGFloat = 1
 
     init(index: Int) {
         self.index = index
@@ -379,9 +397,12 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.bouncesZoom = true
         scrollView.alwaysBounceHorizontal = false
         scrollView.alwaysBounceVertical = false
+        scrollView.isMultipleTouchEnabled = true
         // Fitted display size at zoomScale 1; pinch zooms that view directly.
         imageView.contentMode = .scaleToFill
         imageView.backgroundColor = .clear
+        imageView.isUserInteractionEnabled = true
+        imageView.isMultipleTouchEnabled = true
         view.addSubview(scrollView)
         scrollView.addSubview(imageView)
         spinner.hidesWhenStopped = true
@@ -397,6 +418,13 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
         applyBackground()
+
+        // Drive zoom with our own pinch. UIScrollView’s built-in pinch loses to the
+        // UIPageViewController pan on Fit page; ours runs simultaneously and wins.
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        scrollView.addGestureRecognizer(pinch)
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -415,6 +443,52 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             pendingFitReset = true
             laidOutSize = .zero
             layoutImage(resetZoom: true)
+        }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Let our pinch run even if the pager’s pan has already claimed the touch.
+        gestureRecognizer is UIPinchGestureRecognizer
+            || otherGestureRecognizer is UIPinchGestureRecognizer
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Prefer pinch over the pager pan when both are considering the touch.
+        gestureRecognizer is UIPinchGestureRecognizer
+            && otherGestureRecognizer is UIPanGestureRecognizer
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            isZooming = true
+            pinchBaseScale = scrollView.zoomScale
+            insetsAtZoomStart = scrollView.contentInset
+            onNeedsExclusivePan?(true)
+        case .changed:
+            let next = min(max(pinchBaseScale * recognizer.scale, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
+            scrollView.zoomScale = next
+            scrollView.contentInset = insetsAtZoomStart
+            userZoomed = next > 1.01
+            updatePanMode()
+        case .ended, .cancelled, .failed:
+            isZooming = false
+            if scrollView.zoomScale < 1.01 {
+                scrollView.setZoomScale(1, animated: false)
+                userZoomed = false
+            } else {
+                userZoomed = true
+            }
+            updateInsets()
+            updatePanMode()
+        default:
+            break
         }
     }
 
@@ -619,10 +693,11 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         let overflowsY = scrollView.contentSize.height > scrollView.bounds.height + 1
         let zoomed = userZoomed || scrollView.zoomScale > 1.01
         let exclusivePan = zoomed || overflowsX || overflowsY || fit == .width || fit == .height
-        // Pinch-to-zoom requires the scroll view enabled. Turning `isScrollEnabled`
-        // off (old Fit page path) also killed the pinch recognizer — so only gate pan.
+        // Keep scrolling on so zoomScale updates apply; only gate the pan recognizer
+        // so Fit page swipes still go to the pager. Built-in pinch stays off — we use
+        // a custom pinch that can beat the page controller’s pan.
         scrollView.isScrollEnabled = true
-        scrollView.pinchGestureRecognizer?.isEnabled = true
+        scrollView.pinchGestureRecognizer?.isEnabled = false
         scrollView.panGestureRecognizer.isEnabled = exclusivePan
         scrollView.isDirectionalLockEnabled = true
         onNeedsExclusivePan?(exclusivePan)

@@ -73,7 +73,7 @@ final class ShelfModel {
     var prefilledServer = ""
     var prefilledUsername = ""
     private(set) var downloads: [DownloadItem] = []
-    var downloadMessage: String?
+    private(set) var downloadingChapterIds: Set<Int> = []
     private(set) var isOnline = true
 
     var readingDirection: ReadingDirection {
@@ -120,6 +120,7 @@ final class ShelfModel {
                     self.homeError = "You’re offline. Open Downloads to read saved chapters."
                 } else if !wasOnline {
                     self.homeError = nil
+                    await self.syncDownloadProgressToServer()
                     await self.refreshHome()
                 }
             }
@@ -150,6 +151,7 @@ final class ShelfModel {
             return
         }
         do {
+            await syncDownloadProgressToServer()
             _ = try await withClient { try await $0.libraries() }
             await refreshHome()
         } catch KavitaError.unauthorized {
@@ -308,18 +310,53 @@ final class ShelfModel {
         try await withClient { try await $0.markChaptersUnread(seriesId: seriesId, chapterIds: [chapterId]) }
     }
 
+    func isDownloading(chapterId: Int) -> Bool {
+        downloadingChapterIds.contains(chapterId)
+    }
+
     @discardableResult
     func downloadChapter(_ chapter: Chapter, series: Series) async throws -> DownloadItem {
+        guard !downloadingChapterIds.contains(chapter.id) else {
+            if let existing = DownloadStore.item(chapterId: chapter.id) { return existing }
+            throw KavitaError.transport("That download is already in progress.")
+        }
+        downloadingChapterIds.insert(chapter.id)
+        defer { downloadingChapterIds.remove(chapter.id) }
+
+        var pageIndex = max(0, chapter.pagesReadCount)
+        var scroll: String?
+        if isOnline {
+            let launch = makeLaunch(
+                chapter: chapter,
+                seriesId: series.id,
+                libraryId: series.resolvedLibraryId,
+                seriesTitle: series.displayName,
+                formatFallback: series.resolvedFormat
+            )
+            let position = await resumePosition(for: launch)
+            pageIndex = position.pageIndex
+            scroll = position.bookScrollId
+        }
         let file = try await withClient { try await $0.downloadChapter(chapterId: chapter.id) }
-        let item = try DownloadStore.save(chapter: chapter, series: series, file: file)
+        let item = try DownloadStore.save(
+            chapter: chapter,
+            series: series,
+            file: file,
+            pageIndex: pageIndex,
+            bookScrollId: scroll
+        )
         downloads = DownloadStore.loadAll()
-        downloadMessage = "Saved “\(item.title)” to Downloads."
         return item
     }
 
     func removeDownload(_ item: DownloadItem) throws {
         try DownloadStore.remove(item)
         downloads = DownloadStore.loadAll()
+    }
+
+    func removeDownload(chapterId: Int) throws {
+        guard let item = DownloadStore.item(chapterId: chapterId) else { return }
+        try removeDownload(item)
     }
 
     func isDownloaded(chapterId: Int) -> Bool {
@@ -332,7 +369,7 @@ final class ShelfModel {
             activeReader = launch
             readerSyncError = nil
         } catch {
-            downloadMessage = error.localizedDescription
+            homeError = error.localizedDescription
         }
     }
 
@@ -340,6 +377,7 @@ final class ShelfModel {
         let fileURL = DownloadStore.fileURL(for: item)
         let kind = ReadingKind.kind(for: item.format)
         let lower = item.filename.lowercased()
+        let startPage = min(max(0, item.pageIndex), max(item.pageCount, 1) - 1)
         switch kind {
         case .pdf:
             return ReaderLaunch(
@@ -352,6 +390,7 @@ final class ShelfModel {
                 format: .pdf,
                 koreaderHash: item.koreaderHash,
                 pageCount: max(item.pageCount, 1),
+                forcedPage: startPage,
                 localFileURL: fileURL
             )
         case .images:
@@ -372,6 +411,7 @@ final class ShelfModel {
                 format: item.format,
                 koreaderHash: item.koreaderHash,
                 pageCount: pages.count,
+                forcedPage: min(startPage, max(pages.count, 1) - 1),
                 localPageURLs: pages
             )
         case .epub:
@@ -385,11 +425,41 @@ final class ShelfModel {
                     seriesTitle: item.seriesTitle,
                     format: .epub,
                     koreaderHash: item.koreaderHash,
-                    pageCount: max(item.pageCount, 1)
+                    pageCount: max(item.pageCount, 1),
+                    forcedPage: startPage
                 )
             }
             throw KavitaError.transport("EPUB downloads need a connection to Kavita’s book reader. PDFs and CBZ comics work offline.")
         }
+    }
+
+    func syncDownloadProgressToServer() async {
+        let pending = DownloadStore.loadAll().filter(\.needsSync)
+        guard !pending.isEmpty, isOnline else { return }
+        for item in pending {
+            let launch = ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: item.format,
+                koreaderHash: item.koreaderHash,
+                pageCount: max(item.pageCount, 1)
+            )
+            await pushProgress(
+                for: launch,
+                pageIndex: item.pageIndex,
+                pageCount: max(item.pageCount, 1),
+                bookScrollId: item.bookScrollId,
+                keepScroll: item.bookScrollId != nil
+            )
+            if readerSyncError == nil {
+                try? DownloadStore.markSynced(chapterId: item.chapterId)
+            }
+        }
+        downloads = DownloadStore.loadAll()
     }
 
     private func isZipFile(_ url: URL) -> Bool {
@@ -450,7 +520,19 @@ final class ShelfModel {
     }
 
     func resumePosition(for launch: ReaderLaunch) async -> DecodedKoreaderPosition {
-        if launch.isLocal || !isOnline {
+        // Prefer saved download progress while offline, when reading the local file,
+        // or when offline edits still need to sync back to Kavita.
+        if let local = DownloadStore.item(chapterId: launch.chapterId),
+           launch.isLocal || !isOnline || local.needsSync {
+            return DecodedKoreaderPosition(pageIndex: local.pageIndex, bookScrollId: local.bookScrollId)
+        }
+        if launch.isLocal {
+            return DecodedKoreaderPosition(pageIndex: launch.forcedPage ?? 0)
+        }
+        guard isOnline else {
+            if let local = DownloadStore.item(chapterId: launch.chapterId) {
+                return DecodedKoreaderPosition(pageIndex: local.pageIndex, bookScrollId: local.bookScrollId)
+            }
             return DecodedKoreaderPosition(pageIndex: 0)
         }
         do {
@@ -468,7 +550,38 @@ final class ShelfModel {
     }
 
     func savePosition(for launch: ReaderLaunch, pageIndex: Int, pageCount: Int, bookScrollId: String?, keepScroll: Bool) async {
+        let scroll = keepScroll ? bookScrollId : nil
+        if DownloadStore.item(chapterId: launch.chapterId) != nil || launch.isLocal {
+            try? DownloadStore.updateProgress(
+                chapterId: launch.chapterId,
+                pageIndex: pageIndex,
+                pageCount: pageCount,
+                bookScrollId: scroll,
+                needsSync: true
+            )
+            downloads = DownloadStore.loadAll()
+        }
         guard isOnline else { return }
+        await pushProgress(
+            for: launch,
+            pageIndex: pageIndex,
+            pageCount: pageCount,
+            bookScrollId: bookScrollId,
+            keepScroll: keepScroll
+        )
+        if readerSyncError == nil, DownloadStore.item(chapterId: launch.chapterId) != nil {
+            try? DownloadStore.markSynced(chapterId: launch.chapterId)
+            downloads = DownloadStore.loadAll()
+        }
+    }
+
+    private func pushProgress(
+        for launch: ReaderLaunch,
+        pageIndex: Int,
+        pageCount: Int,
+        bookScrollId: String?,
+        keepScroll: Bool
+    ) async {
         let stored = KoreaderProgress.storedPageIndex(currentIndex: pageIndex, pageCount: pageCount)
         let scroll = keepScroll ? bookScrollId : nil
         do {

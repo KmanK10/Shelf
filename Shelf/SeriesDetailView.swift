@@ -9,7 +9,6 @@ struct SeriesDetailView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var isWorking = false
-    @State private var statusMessage: String?
 
     private var volumeGroups: [Volume] {
         volumes.filter { !($0.chapters ?? []).isEmpty }
@@ -50,7 +49,8 @@ struct SeriesDetailView: View {
                             }
                             ChapterMenu(
                                 chapter: chapter,
-                                isDownloaded: model.isDownloaded(chapterId: chapter.id)
+                                isDownloaded: model.isDownloaded(chapterId: chapter.id),
+                                isDownloading: model.isDownloading(chapterId: chapter.id)
                             ) { fromStart in
                                 model.open(chapter: chapter, series: series, fromStart: fromStart)
                             } onMarkRead: {
@@ -59,6 +59,8 @@ struct SeriesDetailView: View {
                                 Task { await mark(chapter, read: false) }
                             } onDownload: {
                                 Task { await download(chapter) }
+                            } onRemoveDownload: {
+                                Task { await removeDownload(chapter) }
                             }
                         }
                     }
@@ -78,14 +80,6 @@ struct SeriesDetailView: View {
         }
         .refreshable { await load() }
         .task { await load() }
-        .alert("Downloads", isPresented: Binding(
-            get: { statusMessage != nil },
-            set: { if !$0 { statusMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(statusMessage ?? "")
-        }
     }
 
     private func statusText(_ chapter: Chapter) -> String {
@@ -136,11 +130,16 @@ struct SeriesDetailView: View {
     }
 
     private func download(_ chapter: Chapter) async {
-        isWorking = true
-        defer { isWorking = false }
         do {
-            let item = try await model.downloadChapter(chapter, series: series)
-            statusMessage = "Saved “\(item.title)” to Downloads."
+            _ = try await model.downloadChapter(chapter, series: series)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeDownload(_ chapter: Chapter) async {
+        do {
+            try model.removeDownload(chapterId: chapter.id)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -150,10 +149,12 @@ struct SeriesDetailView: View {
 struct ChapterMenu: View {
     var chapter: Chapter
     var isDownloaded: Bool
+    var isDownloading: Bool
     var onRead: (Bool) -> Void
     var onMarkRead: () -> Void
     var onMarkUnread: () -> Void
     var onDownload: () -> Void
+    var onRemoveDownload: () -> Void
 
     var body: some View {
         Menu {
@@ -167,14 +168,26 @@ struct ChapterMenu: View {
             if chapter.pagesReadCount > 0 {
                 Button("Mark as Unread", action: onMarkUnread)
             }
-            Button(isDownloaded ? "Download Again" : "Download", action: onDownload)
+            if isDownloading {
+                Text("Downloading…")
+            } else if isDownloaded {
+                Button("Remove Download", role: .destructive, action: onRemoveDownload)
+            } else {
+                Button("Download", action: onDownload)
+            }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            if isDownloading {
+                ProgressView()
+                    .frame(width: 44, height: 44)
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.borderless)
+        .disabled(isDownloading)
         .accessibilityLabel("Actions")
     }
 }

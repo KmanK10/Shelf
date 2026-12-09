@@ -63,7 +63,7 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Series")
-            .safeAreaInset(edge: .top) {
+            .safeAreaInset(edge: .top, spacing: 0) {
                 if !model.isOnline {
                     Text("You’re offline. Search needs Kavita; open Downloads for saved chapters.")
                         .font(.footnote)

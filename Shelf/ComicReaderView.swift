@@ -433,7 +433,9 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate, UIGestur
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === pageTurnPan else { return true }
-        guard !isZooming, !userZoomed, scrollView.zoomScale <= 1.01 else { return false }
+        // Also covers the landscape “zoomed but still letterboxed” dead zone: no
+        // horizontal overflow means edge-based turns never arm, so this pan must.
+        guard !isZooming else { return false }
         let overflowsX = scrollView.contentSize.width > scrollView.bounds.width + 1
         guard !overflowsX else { return false }
         let velocity = pageTurnPan.velocity(in: view)
@@ -647,14 +649,14 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate, UIGestur
 
     private func updatePanMode() {
         let overflowsX = scrollView.contentSize.width > scrollView.bounds.width + 1
-        let zoomed = userZoomed || scrollView.zoomScale > 1.01
         scrollView.isScrollEnabled = true
         scrollView.panGestureRecognizer.isEnabled = true
         scrollView.pinchGestureRecognizer?.isEnabled = true
         scrollView.alwaysBounceHorizontal = false
         scrollView.isDirectionalLockEnabled = true
-        // Page-turn pan only when the scroll view can't move horizontally itself.
-        pageTurnPan.isEnabled = !overflowsX && !zoomed
+        // Whenever content is still narrower than the screen (100% or a light zoom
+        // with side letterbox), this pan owns horizontal page turns.
+        pageTurnPan.isEnabled = !overflowsX
         onNeedsExclusivePan?(true)
     }
 

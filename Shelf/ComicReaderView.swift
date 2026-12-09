@@ -619,7 +619,11 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         let overflowsY = scrollView.contentSize.height > scrollView.bounds.height + 1
         let zoomed = userZoomed || scrollView.zoomScale > 1.01
         let exclusivePan = zoomed || overflowsX || overflowsY || fit == .width || fit == .height
-        scrollView.isScrollEnabled = exclusivePan
+        // Pinch-to-zoom requires the scroll view enabled. Turning `isScrollEnabled`
+        // off (old Fit page path) also killed the pinch recognizer — so only gate pan.
+        scrollView.isScrollEnabled = true
+        scrollView.pinchGestureRecognizer?.isEnabled = true
+        scrollView.panGestureRecognizer.isEnabled = exclusivePan
         scrollView.isDirectionalLockEnabled = true
         onNeedsExclusivePan?(exclusivePan)
     }

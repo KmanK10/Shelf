@@ -358,8 +358,9 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     private var isZooming = false
     private var laidOutSize: CGSize = .zero
     private var pendingFitReset = false
-    /// Zoom scale that applies the current Fit mode to the full-resolution image.
-    private var fitZoomScale: CGFloat = 1
+    private var displaySize: CGSize = .zero
+    /// Frozen while pinching so mid-gesture inset changes don’t “snap” the letterbox.
+    private var insetsAtZoomStart: UIEdgeInsets = .zero
 
     init(index: Int) {
         self.index = index
@@ -378,7 +379,9 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.bouncesZoom = true
         scrollView.alwaysBounceHorizontal = false
         scrollView.alwaysBounceVertical = false
+        // Fitted display size at zoomScale 1; pinch zooms that view directly.
         imageView.contentMode = .scaleToFill
+        imageView.backgroundColor = .clear
         view.addSubview(scrollView)
         scrollView.addSubview(imageView)
         spinner.hidesWhenStopped = true
@@ -415,12 +418,6 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        // Don't keep a pinch level when this page leaves the screen.
-        resetToFitZoom(animated: false)
-    }
-
     func apply(fit: PageFit, resetZoom: Bool) {
         self.fit = fit
         if resetZoom {
@@ -430,13 +427,13 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         layoutImage(resetZoom: resetZoom || !userZoomed)
     }
 
+    /// Called after a completed page turn so recycled pages don't keep a pinch.
     func resetToFitZoom(animated: Bool) {
-        guard fitZoomScale > 0 else { return }
         userZoomed = false
         if animated {
-            scrollView.setZoomScale(fitZoomScale, animated: true)
-        } else {
-            scrollView.zoomScale = fitZoomScale
+            scrollView.setZoomScale(1, animated: true)
+        } else if abs(scrollView.zoomScale - 1) > 0.001 {
+            scrollView.zoomScale = 1
         }
         updateInsets()
         updatePanMode()
@@ -448,6 +445,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         guard size.width > 1, size.height > 1, !isZooming else { return }
         guard size != laidOutSize || pendingFitReset else { return }
         laidOutSize = size
+        // Never clear a manual pinch just because layout ran (e.g. rotation chrome).
         layoutImage(resetZoom: pendingFitReset)
     }
 
@@ -455,24 +453,37 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         isZooming = true
+        insetsAtZoomStart = scrollView.contentInset
+        // Take pans away from the page controller immediately so a pinch/swipe
+        // can't start a page transition that would drop the zoom.
+        onNeedsExclusivePan?(true)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        updateInsets()
-        userZoomed = scrollView.zoomScale > fitZoomScale * 1.02
+        // Keep pre-pinch insets during the gesture. Recalculating them every frame
+        // is what made Fit page/width feel like a letterbox snap before the zoom.
+        scrollView.contentInset = insetsAtZoomStart
+        userZoomed = scrollView.zoomScale > 1.01
         updatePanMode()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         isZooming = false
-        if scale <= fitZoomScale * 1.02 {
-            scrollView.setZoomScale(fitZoomScale, animated: true)
+        // Only collapse rubber-banding slightly under 1 — keep modest pinches.
+        if scale < 1.01 {
+            scrollView.setZoomScale(1, animated: false)
             userZoomed = false
         } else {
             userZoomed = true
         }
         updateInsets()
         updatePanMode()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if userZoomed || scrollView.zoomScale > 1.01 || fit == .width || fit == .height {
+            onNeedsExclusivePan?(true)
+        }
     }
 
     func scrollViewWillEndDragging(
@@ -490,24 +501,22 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     }
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-        guard imageView.image != nil, fitZoomScale > 0 else { return }
-        if userZoomed || scrollView.zoomScale > fitZoomScale * 1.05 {
+        guard imageView.image != nil else { return }
+        if userZoomed || scrollView.zoomScale > 1.05 {
             resetToFitZoom(animated: true)
             return
         }
         userZoomed = true
-        updatePanMode()
+        onNeedsExclusivePan?(true)
         let point = recognizer.location(in: imageView)
-        let target = fitZoomScale * 2.5
-        let size = CGSize(
-            width: scrollView.bounds.width / target,
-            height: scrollView.bounds.height / target
-        )
+        let target: CGFloat = 2.5
+        let size = CGSize(width: scrollView.bounds.width / target, height: scrollView.bounds.height / target)
         let origin = CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
         scrollView.zoom(to: CGRect(origin: origin, size: size), animated: true)
     }
 
-    /// Page turns only at content edges (or when there is no room to pan on that axis).
+    /// Page turns at content edges. Fit height pans freely until an edge; Fit width
+    /// (no horizontal overflow) turns on a horizontal flick.
     @discardableResult
     private func handlePageTurnIfNeeded(scrollView: UIScrollView, velocity: CGPoint) -> Bool {
         guard scrollView.isScrollEnabled else { return false }
@@ -524,7 +533,6 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         let fingerFlickedLeft = velocity.x > 0
 
         if !canPanX {
-            // Fit width (and similar): no horizontal pan room, so a flick turns the page.
             if absVelocity >= 0.5 {
                 onVisualPageSwipe?(fingerFlickedLeft)
                 return true
@@ -532,7 +540,6 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             return false
         }
 
-        // Fit height / zoomed: pan freely; only turn once you hit the edge.
         if fingerFlickedLeft && atRight {
             onVisualPageSwipe?(true)
             return true
@@ -561,8 +568,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    /// Full-resolution image with `minimumZoomScale` = fit. Pinch zooms the page
-    /// itself (Photos-style) with no letterbox snap, and pan stays on the artwork.
+    /// Size the image to the current Fit at zoomScale 1, then allow pinch above that.
     private func layoutImage(resetZoom: Bool) {
         guard let image = imageView.image else { return }
         let bounds = scrollView.bounds.size
@@ -572,29 +578,28 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         }
 
         let imageSize = pointSize(for: image)
-        let fit = fitScale(for: imageSize, bounds: bounds)
-        guard fit.isFinite, fit > 0 else {
+        let scale = fitScale(for: imageSize, bounds: bounds)
+        guard scale.isFinite, scale > 0 else {
             pendingFitReset = true
             return
         }
 
+        displaySize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
         let shouldReset = resetZoom || pendingFitReset || !userZoomed
-        fitZoomScale = fit
-        scrollView.minimumZoomScale = fit
-        scrollView.maximumZoomScale = max(fit * 5, fit + 0.01)
 
-        imageView.frame = CGRect(origin: .zero, size: imageSize)
-        scrollView.contentSize = imageSize
-
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 5
         if shouldReset {
             userZoomed = false
-            scrollView.zoomScale = fit
-        } else {
-            let clamped = min(max(scrollView.zoomScale, fit), scrollView.maximumZoomScale)
-            scrollView.zoomScale = clamped
-            userZoomed = clamped > fit * 1.02
+            scrollView.zoomScale = 1
         }
 
+        // Tight to the artwork so pan stays on the page (no empty side gutter).
+        imageView.frame = CGRect(origin: .zero, size: displaySize)
+        scrollView.contentSize = displaySize
+        if shouldReset || scrollView.zoomScale < 1 {
+            scrollView.zoomScale = 1
+        }
         pendingFitReset = false
         updateInsets()
         updatePanMode()
@@ -612,8 +617,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     private func updatePanMode() {
         let overflowsX = scrollView.contentSize.width > scrollView.bounds.width + 1
         let overflowsY = scrollView.contentSize.height > scrollView.bounds.height + 1
-        let zoomed = userZoomed || scrollView.zoomScale > fitZoomScale * 1.02
-        // Fit width/height need the scroll view (and edge page-turns) in every orientation.
+        let zoomed = userZoomed || scrollView.zoomScale > 1.01
         let exclusivePan = zoomed || overflowsX || overflowsY || fit == .width || fit == .height
         scrollView.isScrollEnabled = exclusivePan
         scrollView.isDirectionalLockEnabled = true

@@ -154,11 +154,16 @@ struct ChapterDetailView: View {
     @ViewBuilder
     private var downloadButton: some View {
         if model.isDownloading(chapterId: detail.id) {
-            HStack {
-                ProgressView()
-                Text("Downloading")
-                    .font(.body.weight(.semibold))
-                Spacer()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Downloading")
+                        .font(.body.weight(.semibold))
+                    Spacer()
+                    Text("\(Int(((model.downloadProgress(chapterId: detail.id) ?? 0) * 100).rounded()))%")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                ProgressView(value: model.downloadProgress(chapterId: detail.id) ?? 0)
             }
             .padding(.vertical, 12)
             .padding(.horizontal, 14)

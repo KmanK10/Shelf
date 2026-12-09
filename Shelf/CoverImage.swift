@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+/// Full-bleed progress strip for continue-reading / continue-listening covers.
+struct CoverProgressBar: View {
+    var fraction: Double
+
+    var body: some View {
+        ProgressView(value: min(max(fraction, 0), 1))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background(.ultraThinMaterial)
+    }
+}
+
 struct CoverImage: View {
     enum Kind {
         case series(Int)

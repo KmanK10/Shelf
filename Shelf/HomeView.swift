@@ -345,11 +345,10 @@ private struct OnDeckCard<Menu: View>: View {
                     .frame(width: 112, height: 168)
                     .overlay(alignment: .bottom) {
                         if let progressFraction {
-                            ProgressView(value: progressFraction)
-                                .padding(6)
-                                .background(.ultraThinMaterial)
+                            CoverProgressBar(fraction: progressFraction)
                         }
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 Text(series.displayName)
                     .font(.caption)
                     .foregroundStyle(.primary)
@@ -385,9 +384,7 @@ private struct ListeningCard<Menu: View>: View {
                     .frame(width: 112, height: 112)
                     .overlay(alignment: .bottom) {
                         if let progressFraction {
-                            ProgressView(value: progressFraction)
-                                .padding(6)
-                                .background(.ultraThinMaterial)
+                            CoverProgressBar(fraction: progressFraction)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

@@ -19,7 +19,21 @@ struct DownloadsView: View {
     @State private var absDestination: AbsDestination?
 
     private var isEmpty: Bool {
-        model.downloads.isEmpty && model.absDownloads.isEmpty
+        model.downloads.isEmpty && model.absDownloads.isEmpty && model.activeDownloads.isEmpty
+    }
+
+    private var activeReading: [ActiveDownload] {
+        model.activeDownloads.filter {
+            if case .chapter = $0.kind { return true }
+            return false
+        }
+    }
+
+    private var activeListening: [ActiveDownload] {
+        model.activeDownloads.filter {
+            if case .abs = $0.kind { return true }
+            return false
+        }
     }
 
     var body: some View {
@@ -46,8 +60,11 @@ struct DownloadsView: View {
                                     .listRowBackground(Color.yellow.opacity(0.35))
                             }
                         }
-                        if !model.downloads.isEmpty {
+                        if !activeReading.isEmpty || !model.downloads.isEmpty {
                             Section("Reading") {
+                                ForEach(activeReading) { item in
+                                    activeRow(item)
+                                }
                                 ForEach(model.downloads) { item in
                                     readingRow(item)
                                 }
@@ -58,8 +75,11 @@ struct DownloadsView: View {
                                 }
                             }
                         }
-                        if !model.absDownloads.isEmpty {
+                        if !activeListening.isEmpty || !model.absDownloads.isEmpty {
                             Section("Listening") {
+                                ForEach(activeListening) { item in
+                                    activeRow(item)
+                                }
                                 ForEach(model.absDownloads) { item in
                                     listeningRow(item)
                                 }
@@ -90,6 +110,49 @@ struct DownloadsView: View {
             .navigationDestination(item: $absDestination) { route in
                 AudiobookDetailView(accountId: route.accountId, item: route.item)
             }
+        }
+    }
+
+    private func activeRow(_ item: ActiveDownload) -> some View {
+        HStack(spacing: 12) {
+            activeCover(item)
+                .opacity(0.55)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(item.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.tertiary)
+                ProgressView(value: item.progress)
+                Text("Downloading · \(Int((item.progress * 100).rounded()))%")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 2)
+        .opacity(0.85)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(item.title), downloading \(Int((item.progress * 100).rounded())) percent")
+    }
+
+    @ViewBuilder
+    private func activeCover(_ item: ActiveDownload) -> some View {
+        switch item.kind {
+        case .chapter(let chapterId, let seriesId, let volumeId):
+            CoverImage(
+                accountId: item.accountId,
+                kind: .chapter(chapterId),
+                volumeId: volumeId,
+                fallbackSeriesId: seriesId
+            )
+            .frame(width: 44, height: 66)
+        case .abs(let itemId):
+            AbsCoverImage(accountId: item.accountId, itemId: itemId)
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 

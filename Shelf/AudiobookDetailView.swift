@@ -150,11 +150,16 @@ struct AudiobookDetailView: View {
     @ViewBuilder
     private var downloadButton: some View {
         if model.isAbsDownloading(itemId: detail.id) {
-            HStack {
-                ProgressView()
-                Text("Downloading")
-                    .font(.body.weight(.semibold))
-                Spacer()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Downloading")
+                        .font(.body.weight(.semibold))
+                    Spacer()
+                    Text("\(Int(((model.downloadProgress(absItemId: detail.id) ?? 0) * 100).rounded()))%")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                ProgressView(value: model.downloadProgress(absItemId: detail.id) ?? 0)
             }
             .padding(.vertical, 12)
             .padding(.horizontal, 14)
@@ -301,6 +306,7 @@ struct AudiobookMenu: View {
     var item: AbsLibraryItem
     var isDownloaded: Bool
     var isDownloading: Bool
+    var downloadProgress: Double? = nil
     var onListen: (Bool) -> Void
     var onMarkFinished: () -> Void
     var onMarkUnfinished: () -> Void
@@ -328,7 +334,8 @@ struct AudiobookMenu: View {
             }
         } label: {
             if isDownloading {
-                ProgressView()
+                ProgressView(value: downloadProgress ?? 0)
+                    .progressViewStyle(.circular)
                     .frame(width: 44, height: 44)
             } else {
                 Image(systemName: "ellipsis")

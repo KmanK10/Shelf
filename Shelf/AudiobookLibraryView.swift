@@ -45,7 +45,8 @@ struct AudiobookLibraryView: View {
                     AudiobookMenu(
                         item: item,
                         isDownloaded: model.isAbsDownloaded(itemId: item.id),
-                        isDownloading: model.isAbsDownloading(itemId: item.id)
+                        isDownloading: model.isAbsDownloading(itemId: item.id),
+                        downloadProgress: model.downloadProgress(absItemId: item.id)
                     ) { fromStart in
                         model.openAudiobook(item, accountId: accountId, fromStart: fromStart)
                     } onMarkFinished: {

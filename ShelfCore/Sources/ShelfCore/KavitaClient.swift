@@ -265,9 +265,12 @@ public actor KavitaClient {
         _ = try await perform(request)
     }
 
-    public func downloadChapter(chapterId: Int) async throws -> DownloadedFile {
+    public func downloadChapter(
+        chapterId: Int,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> DownloadedFile {
         let request = try request(path: "Download/chapter", query: [URLQueryItem(name: "chapterId", value: String(chapterId))])
-        let (data, response) = try await perform(request)
+        let (data, response) = try await Self.download(request, session: session, onProgress: onProgress)
         let filename = Self.suggestedFilename(from: response.value(forHTTPHeaderField: "Content-Disposition"))
             ?? "chapter-\(chapterId)"
         return DownloadedFile(data: data, filename: filename)
@@ -400,10 +403,18 @@ public actor KavitaClient {
     }
 
     private static func send(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
+        try await download(request, session: session, onProgress: nil)
+    }
+
+    private static func download(
+        _ request: URLRequest,
+        session: URLSession,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await HTTPDownload.data(for: request, session: session, onProgress: onProgress)
         } catch let error as KavitaError {
             throw error
         } catch let error as URLError {

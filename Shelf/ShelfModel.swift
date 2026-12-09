@@ -116,6 +116,21 @@ struct AudiobookLaunch: Identifiable, Equatable {
     var beginAtStart = false
 }
 
+/// In-flight download shown on the Downloads tab before the file lands in the store.
+struct ActiveDownload: Identifiable, Equatable, Hashable {
+    enum Kind: Equatable, Hashable {
+        case chapter(id: Int, seriesId: Int, volumeId: Int?)
+        case abs(itemId: String)
+    }
+
+    var id: String
+    var kind: Kind
+    var accountId: String
+    var title: String
+    var subtitle: String
+    var progress: Double
+}
+
 @MainActor
 @Observable
 final class ShelfModel {
@@ -139,6 +154,7 @@ final class ShelfModel {
     private(set) var downloadingChapterIds: Set<Int> = []
     private(set) var absDownloads: [AbsDownloadItem] = []
     private(set) var downloadingAbsItemIds: Set<String> = []
+    private(set) var activeDownloads: [ActiveDownload] = []
     private(set) var isOnline = true
 
     var hasKavitaAccounts: Bool { accounts.contains { $0.kind == .kavita } }
@@ -440,6 +456,13 @@ final class ShelfModel {
         absDownloads.contains { $0.itemId == itemId }
     }
 
+    func downloadProgress(absItemId: String) -> Double? {
+        activeDownloads.first(where: {
+            if case .abs(let id) = $0.kind { return id == absItemId }
+            return false
+        })?.progress
+    }
+
     @discardableResult
     func downloadAbsItem(_ item: AbsLibraryItem, accountId: String) async throws -> AbsDownloadItem {
         guard !downloadingAbsItemIds.contains(item.id) else {
@@ -447,7 +470,21 @@ final class ShelfModel {
             throw KavitaError.transport("That download is already in progress.")
         }
         downloadingAbsItemIds.insert(item.id)
-        defer { downloadingAbsItemIds.remove(item.id) }
+        let activeId = "abs:\(item.id)"
+        beginActiveDownload(
+            ActiveDownload(
+                id: activeId,
+                kind: .abs(itemId: item.id),
+                accountId: accountId,
+                title: item.title,
+                subtitle: item.author.isEmpty ? "Audiobook" : item.author,
+                progress: 0
+            )
+        )
+        defer {
+            downloadingAbsItemIds.remove(item.id)
+            endActiveDownload(id: activeId)
+        }
 
         let detailed = (try? await absItem(accountId: accountId, itemId: item.id)) ?? item
         let files = detailed.media?.audioFiles ?? []
@@ -455,13 +492,27 @@ final class ShelfModel {
             throw KavitaError.transport("This audiobook has no downloadable audio files.")
         }
 
+        let downloadable = files.compactMap { file -> AbsAudioFile? in
+            guard let fileId = file.ino, !fileId.isEmpty else { return nil }
+            return file
+        }
+        guard !downloadable.isEmpty else {
+            throw KavitaError.transport("Audiobookshelf did not return downloadable tracks.")
+        }
+
         var trackData: [(filename: String, data: Data)] = []
         var trackStarts: [Double] = []
         var cursor: Double = 0
-        for (offset, file) in files.enumerated() {
-            guard let fileId = file.ino, !fileId.isEmpty else { continue }
+        let total = Double(downloadable.count)
+        for (offset, file) in downloadable.enumerated() {
+            let fileId = file.ino!
+            let baseProgress = Double(offset) / total
             let data = try await withAbsClient(accountId: accountId) {
-                try await $0.downloadFile(itemId: item.id, fileId: fileId)
+                try await $0.downloadFile(itemId: item.id, fileId: fileId) { [weak self] fileFraction in
+                    Task { @MainActor in
+                        self?.updateActiveDownload(id: activeId, progress: baseProgress + (fileFraction / total))
+                    }
+                }
             }
             let ext = file.metadata?.ext?.trimmingCharacters(in: CharacterSet(charactersIn: "."))
             let base = file.metadata?.filename?.isEmpty == false
@@ -470,9 +521,7 @@ final class ShelfModel {
             trackData.append((base, data))
             trackStarts.append(cursor)
             cursor += max(0, file.duration ?? 0)
-        }
-        guard !trackData.isEmpty else {
-            throw KavitaError.transport("Audiobookshelf did not return downloadable tracks.")
+            updateActiveDownload(id: activeId, progress: Double(offset + 1) / total)
         }
 
         let label = account(id: accountId)?.accountLabel ?? "Audiobookshelf"
@@ -790,6 +839,13 @@ final class ShelfModel {
         downloadingChapterIds.contains(chapterId)
     }
 
+    func downloadProgress(chapterId: Int) -> Double? {
+        activeDownloads.first(where: {
+            if case .chapter(let id, _, _) = $0.kind { return id == chapterId }
+            return false
+        })?.progress
+    }
+
     @discardableResult
     func downloadChapter(_ chapter: Chapter, series: Series, accountId: String) async throws -> DownloadItem {
         guard !downloadingChapterIds.contains(chapter.id) else {
@@ -797,7 +853,21 @@ final class ShelfModel {
             throw KavitaError.transport("That download is already in progress.")
         }
         downloadingChapterIds.insert(chapter.id)
-        defer { downloadingChapterIds.remove(chapter.id) }
+        let activeId = "chapter:\(chapter.id)"
+        beginActiveDownload(
+            ActiveDownload(
+                id: activeId,
+                kind: .chapter(id: chapter.id, seriesId: series.id, volumeId: chapter.volumeId),
+                accountId: accountId,
+                title: chapter.displayTitle,
+                subtitle: series.displayName,
+                progress: 0
+            )
+        )
+        defer {
+            downloadingChapterIds.remove(chapter.id)
+            endActiveDownload(id: activeId)
+        }
 
         var pageIndex = max(0, chapter.pagesReadCount)
         var scroll: String?
@@ -814,7 +884,13 @@ final class ShelfModel {
             pageIndex = position.pageIndex
             scroll = position.bookScrollId
         }
-        let file = try await withClient(accountId: accountId) { try await $0.downloadChapter(chapterId: chapter.id) }
+        let file = try await withClient(accountId: accountId) {
+            try await $0.downloadChapter(chapterId: chapter.id) { [weak self] fraction in
+                Task { @MainActor in
+                    self?.updateActiveDownload(id: activeId, progress: fraction)
+                }
+            }
+        }
         let label = account(id: accountId)?.accountLabel
         let item = try DownloadStore.save(
             chapter: chapter,
@@ -827,6 +903,20 @@ final class ShelfModel {
         )
         downloads = DownloadStore.loadAll()
         return item
+    }
+
+    private func beginActiveDownload(_ download: ActiveDownload) {
+        activeDownloads.removeAll { $0.id == download.id }
+        activeDownloads.insert(download, at: 0)
+    }
+
+    private func updateActiveDownload(id: String, progress: Double) {
+        guard let index = activeDownloads.firstIndex(where: { $0.id == id }) else { return }
+        activeDownloads[index].progress = min(max(progress, 0), 1)
+    }
+
+    private func endActiveDownload(id: String) {
+        activeDownloads.removeAll { $0.id == id }
     }
 
     func removeDownload(_ item: DownloadItem) throws {

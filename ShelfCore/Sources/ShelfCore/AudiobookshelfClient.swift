@@ -172,9 +172,13 @@ public actor AudiobookshelfClient {
     }
 
     /// Downloads one audio file for offline listening (`/api/items/:id/file/:ino/download`).
-    public func downloadFile(itemId: String, fileId: String) async throws -> Data {
+    public func downloadFile(
+        itemId: String,
+        fileId: String,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
         let request = try apiRequest(path: "items/\(itemId)/file/\(fileId)/download")
-        let (data, _) = try await perform(request)
+        let (data, _) = try await AbsHTTP.send(request, session: session, onProgress: onProgress)
         guard !data.isEmpty else {
             throw KavitaError.transport("Audiobookshelf returned an empty audio file.")
         }
@@ -255,10 +259,14 @@ public actor AudiobookshelfClient {
 
 /// Free of actor instance/static lookup issues Xcode flags on `AudiobookshelfClient.send`.
 private enum AbsHTTP {
-    static func send(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
+    static func send(
+        _ request: URLRequest,
+        session: URLSession,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await HTTPDownload.data(for: request, session: session, onProgress: onProgress)
         } catch {
             throw KavitaError.transport(error.localizedDescription)
         }

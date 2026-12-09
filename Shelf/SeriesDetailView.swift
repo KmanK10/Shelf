@@ -63,7 +63,8 @@ struct SeriesDetailView: View {
                     ChapterMenu(
                         chapter: item.chapter,
                         isDownloaded: model.isDownloaded(chapterId: item.chapter.id),
-                        isDownloading: model.isDownloading(chapterId: item.chapter.id)
+                        isDownloading: model.isDownloading(chapterId: item.chapter.id),
+                        downloadProgress: model.downloadProgress(chapterId: item.chapter.id)
                     ) { fromStart in
                         model.open(chapter: item.chapter, series: series, accountId: accountId, fromStart: fromStart)
                     } onMarkRead: {
@@ -157,6 +158,7 @@ struct ChapterMenu: View {
     var chapter: Chapter
     var isDownloaded: Bool
     var isDownloading: Bool
+    var downloadProgress: Double? = nil
     var onRead: (Bool) -> Void
     var onMarkRead: () -> Void
     var onMarkUnread: () -> Void
@@ -184,7 +186,8 @@ struct ChapterMenu: View {
             }
         } label: {
             if isDownloading {
-                ProgressView()
+                ProgressView(value: downloadProgress ?? 0)
+                    .progressViewStyle(.circular)
                     .frame(width: 44, height: 44)
             } else {
                 Image(systemName: "ellipsis")

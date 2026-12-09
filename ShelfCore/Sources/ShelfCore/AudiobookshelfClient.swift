@@ -42,7 +42,7 @@ public actor AudiobookshelfClient {
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, _) = try await send(request, session: session)
+        let (data, _) = try await Self.send(request, session: session)
         return data
     }
 

@@ -9,10 +9,16 @@ struct SeriesDetailView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var isWorking = false
-    @State private var shareFile: SharedFile?
 
-    private var volumeGroups: [Volume] {
-        volumes.filter { !($0.chapters ?? []).isEmpty }
+    /// Flat chapter list for comics and books alike (volume name as subtitle when useful).
+    private var chapters: [(volume: Volume, chapter: Chapter)] {
+        volumes.flatMap { volume in
+            (volume.chapters ?? []).map { (volume, $0) }
+        }
+    }
+
+    private var showsVolumeSubtitle: Bool {
+        volumes.filter { !($0.chapters ?? []).isEmpty }.count > 1
     }
 
     var body: some View {
@@ -24,44 +30,48 @@ struct SeriesDetailView: View {
                 }
             }
 
-            ForEach(volumeGroups) { volume in
-                Section {
-                    ForEach(volume.chapters ?? []) { chapter in
+            ForEach(chapters, id: \.chapter.id) { item in
+                HStack(spacing: 12) {
+                    NavigationLink {
+                        ChapterDetailView(series: series, chapter: item.chapter)
+                    } label: {
                         HStack(spacing: 12) {
-                            NavigationLink {
-                                ChapterDetailView(series: series, chapter: chapter)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    CoverImage(
-                                        kind: .chapter(chapter.id),
-                                        volumeId: chapter.volumeId,
-                                        fallbackSeriesId: series.id
-                                    )
-                                    .frame(width: 64, height: 96)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(chapter.displayTitle)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(2)
-                                        Text(statusText(chapter))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
+                            CoverImage(
+                                kind: .chapter(item.chapter.id),
+                                volumeId: item.chapter.volumeId,
+                                fallbackSeriesId: series.id
+                            )
+                            .frame(width: 64, height: 96)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.chapter.displayTitle)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                if showsVolumeSubtitle {
+                                    Text(item.volume.displayTitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
-                            }
-                            ChapterMenu(chapter: chapter) { fromStart in
-                                model.open(chapter: chapter, series: series, fromStart: fromStart)
-                            } onMarkRead: {
-                                Task { await mark(chapter, read: true) }
-                            } onMarkUnread: {
-                                Task { await mark(chapter, read: false) }
-                            } onDownload: {
-                                Task { await download(chapter) }
+                                Text(statusText(item.chapter))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
-                } header: {
-                    if volumeGroups.count > 1 {
-                        Text(volume.displayTitle)
+                    ChapterMenu(
+                        chapter: item.chapter,
+                        isDownloaded: model.isDownloaded(chapterId: item.chapter.id),
+                        isDownloading: model.isDownloading(chapterId: item.chapter.id)
+                    ) { fromStart in
+                        model.open(chapter: item.chapter, series: series, fromStart: fromStart)
+                    } onMarkRead: {
+                        Task { await mark(item.chapter, read: true) }
+                    } onMarkUnread: {
+                        Task { await mark(item.chapter, read: false) }
+                    } onDownload: {
+                        Task { await download(item.chapter) }
+                    } onRemoveDownload: {
+                        Task { await removeDownload(item.chapter) }
                     }
                 }
             }
@@ -75,23 +85,27 @@ struct SeriesDetailView: View {
         }
         .refreshable { await load() }
         .task { await load() }
-        .sheet(item: $shareFile) { file in
-            ShareSheet(url: file.url)
-        }
     }
 
     private func statusText(_ chapter: Chapter) -> String {
-        if chapter.isFinished { return "Read" }
-        if chapter.canResume {
+        var parts: [String] = []
+        if model.isDownloaded(chapterId: chapter.id) {
+            parts.append("Downloaded")
+        }
+        if chapter.isFinished {
+            parts.append("Read")
+        } else if chapter.canResume {
             if chapter.pageCount > 0 {
-                return "In progress · \(chapter.pagesReadCount)/\(chapter.pageCount)"
+                parts.append("In progress · \(chapter.pagesReadCount)/\(chapter.pageCount)")
+            } else {
+                parts.append("In progress")
             }
-            return "In progress"
+        } else if chapter.pageCount > 0 {
+            parts.append("\(chapter.pageCount) pages")
+        } else {
+            parts.append("Unread")
         }
-        if chapter.pageCount > 0 {
-            return "\(chapter.pageCount) pages"
-        }
-        return "Unread"
+        return parts.joined(separator: " · ")
     }
 
     private func load() async {
@@ -121,23 +135,31 @@ struct SeriesDetailView: View {
     }
 
     private func download(_ chapter: Chapter) async {
-        isWorking = true
-        defer { isWorking = false }
         do {
-            let url = try await model.downloadChapterFile(chapter)
-            shareFile = SharedFile(url: url)
+            _ = try await model.downloadChapter(chapter, series: series)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeDownload(_ chapter: Chapter) async {
+        do {
+            try model.removeDownload(chapterId: chapter.id)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 }
 
-private struct ChapterMenu: View {
+struct ChapterMenu: View {
     var chapter: Chapter
+    var isDownloaded: Bool
+    var isDownloading: Bool
     var onRead: (Bool) -> Void
     var onMarkRead: () -> Void
     var onMarkUnread: () -> Void
     var onDownload: () -> Void
+    var onRemoveDownload: () -> Void
 
     var body: some View {
         Menu {
@@ -151,14 +173,26 @@ private struct ChapterMenu: View {
             if chapter.pagesReadCount > 0 {
                 Button("Mark as Unread", action: onMarkUnread)
             }
-            Button("Download", action: onDownload)
+            if isDownloading {
+                Text("Downloading…")
+            } else if isDownloaded {
+                Button("Remove Download", role: .destructive, action: onRemoveDownload)
+            } else {
+                Button("Download", action: onDownload)
+            }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            if isDownloading {
+                ProgressView()
+                    .frame(width: 44, height: 44)
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.borderless)
+        .disabled(isDownloading)
         .accessibilityLabel("Actions")
     }
 }

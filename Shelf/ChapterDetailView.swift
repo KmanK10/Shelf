@@ -10,7 +10,6 @@ struct ChapterDetailView: View {
     @State private var metadata: SeriesMetadata?
     @State private var errorMessage: String?
     @State private var isWorking = false
-    @State private var shareFile: SharedFile?
 
     init(series: Series, chapter: Chapter) {
         self.series = series
@@ -99,15 +98,8 @@ struct ChapterDetailView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    Button {
-                        Task { await download() }
-                    } label: {
-                        Label("Download", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+                    downloadButton
                 }
-                .disabled(isWorking)
 
                 if let summary = preferredSummary {
                     VStack(alignment: .leading, spacing: 6) {
@@ -151,11 +143,42 @@ struct ChapterDetailView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
-        .sheet(item: $shareFile) { file in
-            ShareSheet(url: file.url)
-        }
         .task {
             await load()
+        }
+    }
+
+    @ViewBuilder
+    private var downloadButton: some View {
+        if model.isDownloading(chapterId: detail.id) {
+            HStack {
+                ProgressView()
+                Text("Downloading")
+                    .font(.body.weight(.semibold))
+                Spacer()
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        } else if model.isDownloaded(chapterId: detail.id) {
+            Button {
+                Task { await removeDownload() }
+            } label: {
+                Label("Remove Download", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(isWorking)
+        } else {
+            Button {
+                Task { await download() }
+            } label: {
+                Label("Download", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(isWorking)
         }
     }
 
@@ -217,11 +240,17 @@ struct ChapterDetailView: View {
     }
 
     private func download() async {
-        isWorking = true
-        defer { isWorking = false }
         do {
-            let url = try await model.downloadChapterFile(detail)
-            shareFile = SharedFile(url: url)
+            _ = try await model.downloadChapter(detail, series: series)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeDownload() async {
+        do {
+            try model.removeDownload(chapterId: detail.id)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

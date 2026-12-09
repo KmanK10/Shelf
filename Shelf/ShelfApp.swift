@@ -8,6 +8,7 @@ struct ShelfApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                .preferredColorScheme(model.appearance.preferredColorScheme)
         }
     }
 }

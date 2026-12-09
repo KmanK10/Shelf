@@ -106,7 +106,7 @@ public struct Library: Decodable, Identifiable, Sendable, Equatable {
     }
 }
 
-public struct Series: Decodable, Identifiable, Sendable, Equatable {
+public struct Series: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var id: Int
     public var name: String?
     public var originalName: String?
@@ -116,6 +116,28 @@ public struct Series: Decodable, Identifiable, Sendable, Equatable {
     public var format: MangaFormat?
     public var libraryId: Int?
     public var libraryName: String?
+
+    public init(
+        id: Int,
+        name: String? = nil,
+        originalName: String? = nil,
+        localizedName: String? = nil,
+        pages: Int? = nil,
+        pagesRead: Int? = nil,
+        format: MangaFormat? = nil,
+        libraryId: Int? = nil,
+        libraryName: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.originalName = originalName
+        self.localizedName = localizedName
+        self.pages = pages
+        self.pagesRead = pagesRead
+        self.format = format
+        self.libraryId = libraryId
+        self.libraryName = libraryName
+    }
 
     public var displayName: String {
         for candidate in [localizedName, name, originalName] {
@@ -139,7 +161,7 @@ public struct Series: Decodable, Identifiable, Sendable, Equatable {
 }
 
 /// A person or tag from series and chapter metadata. Kavita uses `name` for people and `title` for genres.
-public struct NamedValue: Decodable, Sendable, Equatable {
+public struct NamedValue: Decodable, Sendable, Equatable, Hashable {
     public var id: Int?
     public var name: String?
     public var title: String?
@@ -167,14 +189,21 @@ public struct SeriesMetadata: Decodable, Sendable, Equatable {
     public var ageRating: Int?
 }
 
-public struct MangaFile: Decodable, Identifiable, Sendable, Equatable {
+public struct MangaFile: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var id: Int
     public var pages: Int?
     public var format: MangaFormat?
     public var koreaderHash: String?
+
+    public init(id: Int, pages: Int? = nil, format: MangaFormat? = nil, koreaderHash: String? = nil) {
+        self.id = id
+        self.pages = pages
+        self.format = format
+        self.koreaderHash = koreaderHash
+    }
 }
 
-public struct Chapter: Decodable, Identifiable, Sendable, Equatable {
+public struct Chapter: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var id: Int
     public var number: String?
     public var title: String?
@@ -197,6 +226,54 @@ public struct Chapter: Decodable, Identifiable, Sendable, Equatable {
     public var genres: [NamedValue]?
     public var tags: [NamedValue]?
     public var volumeTitle: String?
+
+    public init(
+        id: Int,
+        number: String? = nil,
+        title: String? = nil,
+        titleName: String? = nil,
+        pages: Int? = nil,
+        pagesRead: Int? = nil,
+        isSpecial: Bool? = nil,
+        volumeId: Int? = nil,
+        files: [MangaFile]? = nil,
+        minNumber: Double? = nil,
+        range: String? = nil,
+        summary: String? = nil,
+        releaseDate: String? = nil,
+        isbn: String? = nil,
+        language: String? = nil,
+        ageRating: Int? = nil,
+        publicationStatus: Int? = nil,
+        writers: [NamedValue]? = nil,
+        publishers: [NamedValue]? = nil,
+        genres: [NamedValue]? = nil,
+        tags: [NamedValue]? = nil,
+        volumeTitle: String? = nil
+    ) {
+        self.id = id
+        self.number = number
+        self.title = title
+        self.titleName = titleName
+        self.pages = pages
+        self.pagesRead = pagesRead
+        self.isSpecial = isSpecial
+        self.volumeId = volumeId
+        self.files = files
+        self.minNumber = minNumber
+        self.range = range
+        self.summary = summary
+        self.releaseDate = releaseDate
+        self.isbn = isbn
+        self.language = language
+        self.ageRating = ageRating
+        self.publicationStatus = publicationStatus
+        self.writers = writers
+        self.publishers = publishers
+        self.genres = genres
+        self.tags = tags
+        self.volumeTitle = volumeTitle
+    }
 
     public var displayTitle: String {
         for candidate in [titleName, title] {

@@ -18,21 +18,6 @@ enum PageFit: String, CaseIterable, Identifiable {
     }
 }
 
-struct SharedFile: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    var url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
 /// Top and bottom reader bars, plus Kavita bookmarks and the chapter list.
 struct ReaderFrame<Content: View>: View {
     var launch: ReaderLaunch
@@ -45,6 +30,8 @@ struct ReaderFrame<Content: View>: View {
     @Binding var textZoom: Double
     var onResetFit: () -> Void
     var chromeVisible: Bool
+    var canGoBack: Bool = false
+    var onBack: (() -> Void)? = nil
     var onClose: () -> Void
     var onPreviousChapter: () -> Void
     var onNextChapter: () -> Void
@@ -70,6 +57,8 @@ struct ReaderFrame<Content: View>: View {
     }
 
     var body: some View {
+        // Chrome overlays the page — it must not inset/crop the reader content.
+        // Material fills the notch/home-indicator; controls stay in the safe area.
         content()
             .overlay(alignment: .top) {
                 if chromeVisible {
@@ -166,11 +155,31 @@ struct ReaderFrame<Content: View>: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
+        .frame(maxWidth: .infinity)
+        // Keep controls clear of the notch in landscape; material still spans edge-to-edge.
+        .safeAreaPadding(.top)
+        .safeAreaPadding(.horizontal)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: [.top, .leading, .trailing])
+        }
+        .ignoresSafeArea(edges: [.leading, .trailing])
     }
 
     private var bottomBar: some View {
         VStack(spacing: 6) {
+            if canGoBack, let onBack {
+                Button(action: onBack) {
+                    Label("Back", systemImage: "chevron.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+            }
             if showsFit {
                 HStack(spacing: 6) {
                     ForEach(PageFit.allCases) { mode in
@@ -233,7 +242,15 @@ struct ReaderFrame<Content: View>: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
+        .frame(maxWidth: .infinity)
+        .safeAreaPadding(.bottom)
+        .safeAreaPadding(.horizontal)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: [.bottom, .leading, .trailing])
+        }
+        .ignoresSafeArea(edges: [.leading, .trailing])
     }
 
     private func toggleBookmark() {

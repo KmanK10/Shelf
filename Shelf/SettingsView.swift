@@ -18,6 +18,18 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Appearance", selection: Bindable(model).appearance) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                } header: {
+                    Text("Display")
+                } footer: {
+                    Text("System follows your phone. Choose Light if you want white book pages while the phone stays in Dark Mode.")
+                }
+
+                Section {
                     Picker("Reading direction", selection: Bindable(model).readingDirection) {
                         ForEach(ReadingDirection.allCases) { direction in
                             Text(direction.title).tag(direction)

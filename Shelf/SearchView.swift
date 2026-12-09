@@ -63,6 +63,16 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Series")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !model.isOnline {
+                    Text("You’re offline. Search needs Kavita; open Downloads for saved chapters.")
+                        .font(.footnote)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(.yellow.opacity(0.35))
+                }
+            }
             .onChange(of: query) { _, newValue in
                 searchTask?.cancel()
                 searchTask = Task { await search(newValue) }
@@ -75,6 +85,11 @@ struct SearchView: View {
         guard !trimmed.isEmpty else {
             hits = []
             errorMessage = nil
+            return
+        }
+        guard model.isOnline else {
+            hits = []
+            errorMessage = "You’re offline. Open Downloads for saved chapters."
             return
         }
         try? await Task.sleep(nanoseconds: 300_000_000)

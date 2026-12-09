@@ -1,10 +1,13 @@
 import Foundation
+import Network
+import SwiftUI
 import UIKit
 import ShelfCore
 
 enum ShelfDefaults {
     static let direction = "readingDirection"
     static let allowUntrusted = "allowUntrustedCertificates"
+    static let appearance = "appAppearance"
 }
 
 enum ReadingDirection: String, CaseIterable, Identifiable {
@@ -17,6 +20,30 @@ enum ReadingDirection: String, CaseIterable, Identifiable {
         switch self {
         case .leftToRight: return "Left to right"
         case .rightToLeft: return "Right to left"
+        }
+    }
+}
+
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
         }
     }
 }
@@ -34,6 +61,16 @@ struct ReaderLaunch: Identifiable, Equatable {
     var pageCount: Int
     var beginAtStart = false
     var forcedPage: Int?
+    /// Local PDF, EPUB package, or archive file when reading a download.
+    var localFileURL: URL? = nil
+    /// Extracted comic page files for offline archive reading.
+    var localPageURLs: [URL]? = nil
+    /// Local EPUB spine XHTML files (DocFragment order) for offline/online download reading.
+    var localEpubSpine: [URL]? = nil
+    /// Extract root for local EPUB resource access (CSS/images).
+    var localEpubRoot: URL? = nil
+
+    var isLocal: Bool { localFileURL != nil || localPageURLs != nil || localEpubSpine != nil }
 
     func replacing(chapter: Chapter, seriesTitle: String) -> ReaderLaunch {
         let format = chapter.resolvedFormat == .unknown ? self.format : chapter.resolvedFormat
@@ -65,10 +102,20 @@ final class ShelfModel {
     var readerSyncError: String?
     var prefilledServer = ""
     var prefilledUsername = ""
+    private(set) var downloads: [DownloadItem] = []
+    private(set) var downloadingChapterIds: Set<Int> = []
+    private(set) var isOnline = true
 
     var readingDirection: ReadingDirection {
         didSet {
             UserDefaults.standard.set(readingDirection.rawValue, forKey: ShelfDefaults.direction)
+        }
+    }
+
+    /// App + book appearance. System follows the phone; Light keeps white book pages.
+    var appearance: AppAppearance {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: ShelfDefaults.appearance)
         }
     }
 
@@ -85,18 +132,46 @@ final class ShelfModel {
     @ObservationIgnored private let trustDelegate = TrustDelegate()
     @ObservationIgnored private let urlSession: URLSession
     @ObservationIgnored private let images = NSCache<NSURL, UIImage>()
+    @ObservationIgnored private let bookPages = NSCache<NSString, NSString>()
+    @ObservationIgnored private let epubResources = NSCache<NSURL, EpubResourceSchemeHandler.CacheEntry>()
+    @ObservationIgnored private var bookPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var imagePrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let pathQueue = DispatchQueue(label: "com.kiefermenard.shelf.network")
 
     init() {
         let storedDirection = UserDefaults.standard.string(forKey: ShelfDefaults.direction) ?? ""
+        let storedAppearance = UserDefaults.standard.string(forKey: ShelfDefaults.appearance) ?? ""
         let allowUntrusted = UserDefaults.standard.bool(forKey: ShelfDefaults.allowUntrusted)
         readingDirection = ReadingDirection(rawValue: storedDirection) ?? .leftToRight
+        appearance = AppAppearance(rawValue: storedAppearance) ?? .system
         allowUntrustedCertificates = allowUntrusted
         trustDelegate.allowUntrusted = allowUntrusted
+        bookPages.countLimit = 48
+        epubResources.countLimit = 256
+        images.countLimit = 64
 
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 60
-        configuration.waitsForConnectivity = true
+        configuration.timeoutIntervalForRequest = 30
+        configuration.waitsForConnectivity = false
         urlSession = URLSession(configuration: configuration, delegate: trustDelegate, delegateQueue: nil)
+        downloads = DownloadStore.loadAll()
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self else { return }
+                let online = path.status == .satisfied
+                let wasOnline = self.isOnline
+                self.isOnline = online
+                if !online {
+                    self.homeError = "You’re offline. Open Downloads to read saved chapters."
+                } else if !wasOnline {
+                    self.homeError = nil
+                    await self.syncDownloadProgressToServer()
+                    await self.refreshHome()
+                }
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
 
         do {
             session = try KeychainStore.load()
@@ -116,7 +191,13 @@ final class ShelfModel {
         didRestore = true
         defer { isRestoring = false }
         guard session != nil else { return }
+        downloads = DownloadStore.loadAll()
+        guard isOnline else {
+            homeError = "You’re offline. Open Downloads to read saved chapters."
+            return
+        }
         do {
+            await syncDownloadProgressToServer()
             _ = try await withClient { try await $0.libraries() }
             await refreshHome()
         } catch KavitaError.unauthorized {
@@ -127,7 +208,7 @@ final class ShelfModel {
             prefilledUsername = username
             loginMessage = "Sign in again to continue."
         } catch {
-            homeError = error.localizedDescription
+            homeError = offlineAwareMessage(for: error)
         }
     }
 
@@ -157,10 +238,22 @@ final class ShelfModel {
         prefilledServer = ""
         prefilledUsername = ""
         images.removeAllObjects()
+        bookPages.removeAllObjects()
+        epubResources.removeAllObjects()
+        bookPrefetchTask?.cancel()
+        bookPrefetchTask = nil
+        imagePrefetchTask?.cancel()
+        imagePrefetchTask = nil
     }
 
     func refreshHome() async {
         guard session != nil else { return }
+        downloads = DownloadStore.loadAll()
+        guard isOnline else {
+            homeError = "You’re offline. Open Downloads to read saved chapters."
+            isLoadingHome = false
+            return
+        }
         isLoadingHome = true
         defer { isLoadingHome = false }
         do {
@@ -168,7 +261,7 @@ final class ShelfModel {
             onDeck = try await withClient { try await $0.onDeck(libraryId: 0, page: 1, pageSize: 20) }.items
             homeError = nil
         } catch {
-            homeError = error.localizedDescription
+            homeError = offlineAwareMessage(for: error)
         }
     }
 
@@ -192,11 +285,15 @@ final class ShelfModel {
 
     func continueReading(_ series: Series) async {
         do {
-            let chapter = try await withClient { try await $0.continuePoint(seriesId: series.id) }
+            let chapter = try await chapterForContinue(seriesId: series.id)
             open(chapter: chapter, series: series)
         } catch {
             homeError = error.localizedDescription
         }
+    }
+
+    func chapterForContinue(seriesId: Int) async throws -> Chapter {
+        try await withClient { try await $0.continuePoint(seriesId: seriesId) }
     }
 
     func open(chapter: Chapter, series: Series, fromStart: Bool = false, forcedPage: Int? = nil) {
@@ -265,15 +362,225 @@ final class ShelfModel {
         try await withClient { try await $0.markChaptersUnread(seriesId: seriesId, chapterIds: [chapterId]) }
     }
 
-    func downloadChapterFile(_ chapter: Chapter) async throws -> URL {
+    func isDownloading(chapterId: Int) -> Bool {
+        downloadingChapterIds.contains(chapterId)
+    }
+
+    @discardableResult
+    func downloadChapter(_ chapter: Chapter, series: Series) async throws -> DownloadItem {
+        guard !downloadingChapterIds.contains(chapter.id) else {
+            if let existing = DownloadStore.item(chapterId: chapter.id) { return existing }
+            throw KavitaError.transport("That download is already in progress.")
+        }
+        downloadingChapterIds.insert(chapter.id)
+        defer { downloadingChapterIds.remove(chapter.id) }
+
+        var pageIndex = max(0, chapter.pagesReadCount)
+        var scroll: String?
+        if isOnline {
+            let launch = makeLaunch(
+                chapter: chapter,
+                seriesId: series.id,
+                libraryId: series.resolvedLibraryId,
+                seriesTitle: series.displayName,
+                formatFallback: series.resolvedFormat
+            )
+            let position = await resumePosition(for: launch)
+            pageIndex = position.pageIndex
+            scroll = position.bookScrollId
+        }
         let file = try await withClient { try await $0.downloadChapter(chapterId: chapter.id) }
-        let cleaned = file.filename
-            .components(separatedBy: CharacterSet(charactersIn: "/:\\"))
-            .joined()
-        let filename = cleaned.isEmpty ? "chapter-\(chapter.id)" : cleaned
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try file.data.write(to: url, options: .atomic)
-        return url
+        let item = try DownloadStore.save(
+            chapter: chapter,
+            series: series,
+            file: file,
+            pageIndex: pageIndex,
+            bookScrollId: scroll
+        )
+        downloads = DownloadStore.loadAll()
+        return item
+    }
+
+    func removeDownload(_ item: DownloadItem) throws {
+        try DownloadStore.remove(item)
+        downloads = DownloadStore.loadAll()
+    }
+
+    func removeDownload(chapterId: Int) throws {
+        guard let item = DownloadStore.item(chapterId: chapterId) else { return }
+        try removeDownload(item)
+    }
+
+    func isDownloaded(chapterId: Int) -> Bool {
+        downloads.contains { $0.chapterId == chapterId }
+    }
+
+    func openDownload(_ item: DownloadItem) {
+        do {
+            let launch = try makeLaunch(from: item)
+            activeReader = launch
+            readerSyncError = nil
+        } catch {
+            homeError = error.localizedDescription
+        }
+    }
+
+    private func makeLaunch(from item: DownloadItem) throws -> ReaderLaunch {
+        let fileURL = DownloadStore.fileURL(for: item)
+        let lower = item.filename.lowercased()
+        // Prefer the file extension so a mis-tagged EPUB still opens as a book.
+        let kind: ReadingKind
+        if lower.hasSuffix(".epub") {
+            kind = .epub
+        } else if lower.hasSuffix(".pdf") {
+            kind = .pdf
+        } else {
+            kind = ReadingKind.kind(for: item.format)
+        }
+        let startPage = min(max(0, item.pageIndex), max(item.pageCount, 1) - 1)
+        switch kind {
+        case .pdf:
+            return ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: .pdf,
+                koreaderHash: item.koreaderHash,
+                pageCount: max(item.pageCount, 1),
+                forcedPage: startPage,
+                localFileURL: fileURL
+            )
+        case .images:
+            guard lower.hasSuffix(".zip") || lower.hasSuffix(".cbz") || isZipFile(fileURL) else {
+                throw KavitaError.transport("This comic download isn’t a ZIP/CBZ Shelf can open offline.")
+            }
+            let pages = try LocalArchive.extractImagePages(
+                from: fileURL,
+                into: DownloadStore.pagesDirectory(for: item.chapterId)
+            )
+            return ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: item.format,
+                koreaderHash: item.koreaderHash,
+                pageCount: pages.count,
+                forcedPage: min(startPage, max(pages.count, 1) - 1),
+                localPageURLs: pages
+            )
+        case .epub:
+            let book = try LocalEpub.extract(
+                from: fileURL,
+                into: DownloadStore.epubDirectory(for: item.chapterId)
+            )
+            let count = max(book.spineFiles.count, 1)
+            return ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: .epub,
+                koreaderHash: item.koreaderHash,
+                pageCount: count,
+                forcedPage: min(startPage, count - 1),
+                localFileURL: fileURL,
+                localEpubSpine: book.spineFiles,
+                localEpubRoot: book.rootURL
+            )
+        }
+    }
+
+    func syncDownloadProgressToServer() async {
+        let pending = DownloadStore.loadAll().filter(\.needsSync)
+        guard !pending.isEmpty, isOnline, client != nil else { return }
+        var remainingErrors: [String] = []
+        for item in pending {
+            var pageCount = max(item.pageCount, 1)
+            var pageIndex = min(max(0, item.pageIndex), pageCount - 1)
+            // Map local EPUB spine progress onto Kavita’s page count when they differ.
+            if ReadingKind.kind(for: item.format) == .epub,
+               let info = try? await withClient({ try await $0.bookInfo(chapterId: item.chapterId) }),
+               let serverPages = info.pages, serverPages > 0 {
+                if pageCount > 1, serverPages != pageCount {
+                    let ratio = Double(pageIndex) / Double(pageCount - 1)
+                    pageIndex = Int((ratio * Double(serverPages - 1)).rounded())
+                }
+                pageCount = serverPages
+                pageIndex = min(max(0, pageIndex), max(pageCount - 1, 0))
+            }
+            let launch = ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: item.format,
+                koreaderHash: item.koreaderHash,
+                pageCount: pageCount
+            )
+            readerSyncError = nil
+            await pushProgress(
+                for: launch,
+                pageIndex: pageIndex,
+                pageCount: pageCount,
+                bookScrollId: item.bookScrollId,
+                keepScroll: item.bookScrollId != nil
+            )
+            if let error = readerSyncError {
+                remainingErrors.append(error)
+            } else {
+                try? DownloadStore.markSynced(chapterId: item.chapterId)
+            }
+        }
+        downloads = DownloadStore.loadAll()
+        readerSyncError = remainingErrors.first
+        if remainingErrors.isEmpty {
+            await refreshHome()
+        }
+    }
+
+    /// Continue Reading thumbnail progress, preferring in-progress download progress when present.
+    func continueProgressFraction(for series: Series) -> Double? {
+        if let item = downloads.first(where: { $0.seriesId == series.id }), item.pageCount > 0 {
+            let local = min(1, Double(item.pageIndex + 1) / Double(max(item.pageCount, 1)))
+            if let server = series.progressFraction {
+                // While local edits are pending, trust local; otherwise take the farther position.
+                return item.needsSync ? local : max(server, local)
+            }
+            return local
+        }
+        return series.progressFraction
+    }
+
+    private func isZipFile(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let prefix = try? handle.read(upToCount: 4) ?? Data()
+        return prefix == Data([0x50, 0x4b, 0x03, 0x04])
+    }
+
+    private func offlineAwareMessage(for error: Error) -> String {
+        if !isOnline {
+            return "You’re offline. Open Downloads to read saved chapters."
+        }
+        let text = error.localizedDescription
+        if text.localizedCaseInsensitiveContains("offline")
+            || text.localizedCaseInsensitiveContains("network")
+            || text.localizedCaseInsensitiveContains("internet")
+            || text.localizedCaseInsensitiveContains("timed out")
+            || text.localizedCaseInsensitiveContains("could not connect") {
+            return "Can’t reach Kavita right now. Open Downloads for saved chapters."
+        }
+        return text
     }
 
     func open(hit: SearchHit) async throws {
@@ -283,6 +590,16 @@ final class ShelfModel {
     }
 
     func prepare(_ launch: ReaderLaunch) async throws -> ReaderLaunch {
+        if launch.isLocal {
+            var updated = launch
+            if let pages = launch.localPageURLs, !pages.isEmpty {
+                updated.pageCount = pages.count
+            }
+            if let spine = launch.localEpubSpine, !spine.isEmpty {
+                updated.pageCount = spine.count
+            }
+            return updated
+        }
         var updated = launch
         if ReadingKind.kind(for: launch.format) == .epub {
             let info = try await withClient { try await $0.bookInfo(chapterId: launch.chapterId) }
@@ -304,7 +621,30 @@ final class ShelfModel {
         return updated
     }
 
+    func localEpubPage(for launch: ReaderLaunch, page: Int) throws -> (fileURL: URL, rootURL: URL) {
+        guard let spine = launch.localEpubSpine, page >= 0, page < spine.count else {
+            throw KavitaError.transport("That EPUB page isn’t in the downloaded spine.")
+        }
+        let root = launch.localEpubRoot ?? spine[page].deletingLastPathComponent()
+        return (spine[page], root)
+    }
+
     func resumePosition(for launch: ReaderLaunch) async -> DecodedKoreaderPosition {
+        // Prefer saved download progress while offline, when reading the local file,
+        // or when offline edits still need to sync back to Kavita.
+        if let local = DownloadStore.item(chapterId: launch.chapterId),
+           launch.isLocal || !isOnline || local.needsSync {
+            return DecodedKoreaderPosition(pageIndex: local.pageIndex, bookScrollId: local.bookScrollId)
+        }
+        if launch.isLocal {
+            return DecodedKoreaderPosition(pageIndex: launch.forcedPage ?? 0)
+        }
+        guard isOnline else {
+            if let local = DownloadStore.item(chapterId: launch.chapterId) {
+                return DecodedKoreaderPosition(pageIndex: local.pageIndex, bookScrollId: local.bookScrollId)
+            }
+            return DecodedKoreaderPosition(pageIndex: 0)
+        }
         do {
             if let hash = launch.koreaderHash,
                let book = try await withClient({ try await $0.koreaderProgress(hash: hash) }),
@@ -320,6 +660,50 @@ final class ShelfModel {
     }
 
     func savePosition(for launch: ReaderLaunch, pageIndex: Int, pageCount: Int, bookScrollId: String?, keepScroll: Bool) async {
+        let scroll = keepScroll ? bookScrollId : nil
+        let hasDownload = DownloadStore.item(chapterId: launch.chapterId) != nil || launch.isLocal
+        if hasDownload {
+            // Persist offline first so a dropped connection still keeps the place.
+            try? DownloadStore.updateProgress(
+                chapterId: launch.chapterId,
+                pageIndex: pageIndex,
+                pageCount: pageCount,
+                bookScrollId: scroll,
+                needsSync: true
+            )
+            downloads = DownloadStore.loadAll()
+        }
+        guard isOnline else { return }
+        await pushProgress(
+            for: launch,
+            pageIndex: pageIndex,
+            pageCount: pageCount,
+            bookScrollId: bookScrollId,
+            keepScroll: keepScroll
+        )
+        if readerSyncError == nil, DownloadStore.item(chapterId: launch.chapterId) != nil {
+            try? DownloadStore.markSynced(chapterId: launch.chapterId)
+            downloads = DownloadStore.loadAll()
+        } else if readerSyncError != nil, hasDownload {
+            // Keep needsSync so the next reconnect retries.
+            try? DownloadStore.updateProgress(
+                chapterId: launch.chapterId,
+                pageIndex: pageIndex,
+                pageCount: pageCount,
+                bookScrollId: scroll,
+                needsSync: true
+            )
+            downloads = DownloadStore.loadAll()
+        }
+    }
+
+    private func pushProgress(
+        for launch: ReaderLaunch,
+        pageIndex: Int,
+        pageCount: Int,
+        bookScrollId: String?,
+        keepScroll: Bool
+    ) async {
         let stored = KoreaderProgress.storedPageIndex(currentIndex: pageIndex, pageCount: pageCount)
         let scroll = keepScroll ? bookScrollId : nil
         do {
@@ -345,9 +729,9 @@ final class ShelfModel {
                     )
                 }
             }
-            readerSyncError = nil
         } catch {
-            readerSyncError = error.localizedDescription
+            // Keep local/download progress; don’t interrupt page turns with a modal.
+            // A later save, reconnect, or app activation retries via needsSync.
         }
     }
 
@@ -363,15 +747,97 @@ final class ShelfModel {
     }
 
     func bookPage(chapterId: Int, page: Int) async throws -> String {
-        try await withClient { try await $0.bookPage(chapterId: chapterId, page: page) }
+        let key = "\(chapterId):\(page)" as NSString
+        if let cached = bookPages.object(forKey: key) {
+            return cached as String
+        }
+        let fragment = try await withClient { try await $0.bookPage(chapterId: chapterId, page: page) }
+        bookPages.setObject(fragment as NSString, forKey: key)
+        return fragment
+    }
+
+    /// Warm the next/previous spine pages so online flipping stays download-snappy.
+    func prefetchBookPages(chapterId: Int, around page: Int, pageCount: Int, radius: Int = 4) {
+        bookPrefetchTask?.cancel()
+        let count = max(pageCount, 1)
+        bookPrefetchTask = Task { [weak self] in
+            guard let self else { return }
+            var offsets: [Int] = []
+            for distance in 1...max(radius, 1) {
+                offsets.append(distance)
+                offsets.append(-distance)
+            }
+            for offset in offsets {
+                if Task.isCancelled { return }
+                let target = page + offset
+                guard target >= 0, target < count else { continue }
+                let fragment = try? await self.bookPage(chapterId: chapterId, page: target)
+                if let fragment {
+                    await self.prefetchEpubResources(in: fragment)
+                }
+            }
+            // Also warm resources referenced by the page the reader is on.
+            if let current = try? await self.bookPage(chapterId: chapterId, page: page) {
+                await self.prefetchEpubResources(in: current)
+            }
+        }
+    }
+
+    func makeEpubResourceHandler() -> EpubResourceSchemeHandler {
+        EpubResourceSchemeHandler(
+            cache: epubResources,
+            transportScheme: epubScheme(),
+            loader: { [weak self] url in
+                guard let self else { throw KavitaError.unauthorized("Signed out") }
+                return try await self.loadEpubResource(url)
+            }
+        )
+    }
+
+    func loadEpubResource(_ url: URL) async throws -> (Data, String?) {
+        let data = try await withClient { try await $0.data(from: url) }
+        let mime = EpubResourceSchemeHandler.guessMIMEType(for: url)
+        return (data, mime)
+    }
+
+    private func prefetchEpubResources(in fragment: String) async {
+        let html = EpubHTML.document(from: fragment)
+        guard let regex = try? NSRegularExpression(
+            pattern: #"shelf-epub://([^"'\)\s]+)"#,
+            options: [.caseInsensitive]
+        ) else {
+            return
+        }
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        let matches = regex.matches(in: html, options: [], range: range)
+        let transport = epubScheme()
+        for match in matches {
+            if Task.isCancelled { return }
+            guard let urlRange = Range(match.range, in: html) else { continue }
+            let shelfString = String(html[urlRange])
+            guard let shelfURL = URL(string: shelfString) else { continue }
+            if epubResources.object(forKey: shelfURL as NSURL) != nil { continue }
+            guard let remote = EpubResourceSchemeHandler.remoteURL(from: shelfURL, transportScheme: transport) else {
+                continue
+            }
+            if let (data, mime) = try? await loadEpubResource(remote) {
+                epubResources.setObject(
+                    EpubResourceSchemeHandler.CacheEntry(data: data as NSData, mimeType: mime ?? "application/octet-stream"),
+                    forKey: shelfURL as NSURL
+                )
+            }
+        }
     }
 
     func bookChapters(chapterId: Int) async throws -> [BookChapterItem] {
         try await withClient { try await $0.bookChapters(chapterId: chapterId) }
     }
 
-    func pdfData(chapterId: Int) async throws -> Data {
-        try await withClient { client in
+    func pdfData(chapterId: Int, localFileURL: URL? = nil) async throws -> Data {
+        if let localFileURL {
+            return try Data(contentsOf: localFileURL)
+        }
+        return try await withClient { client in
             let apiKey = await client.currentAPIKey
             guard let url = client.pdfURL(chapterId: chapterId, apiKey: apiKey) else {
                 throw KavitaError.invalidServerURL
@@ -380,7 +846,17 @@ final class ShelfModel {
         }
     }
 
-    func pageImage(chapterId: Int, page: Int) async -> UIImage? {
+    func pageImage(chapterId: Int, page: Int, localPageURLs: [URL]? = nil) async -> UIImage? {
+        if let localPageURLs {
+            guard page >= 0, page < localPageURLs.count else { return nil }
+            let url = localPageURLs[page]
+            if let cached = images.object(forKey: url as NSURL) {
+                return cached
+            }
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+            images.setObject(image, forKey: url as NSURL)
+            return image
+        }
         do {
             return try await withClient { client in
                 let apiKey = await client.currentAPIKey
@@ -395,6 +871,34 @@ final class ShelfModel {
             }
         } catch {
             return nil
+        }
+    }
+
+    /// Warm nearby comic pages in memory so online flips stay download-snappy.
+    /// Skipped for on-disk downloads — those are already local.
+    func prefetchPageImages(
+        chapterId: Int,
+        around page: Int,
+        pageCount: Int,
+        localPageURLs: [URL]?,
+        radius: Int = 4
+    ) {
+        guard localPageURLs == nil else { return }
+        imagePrefetchTask?.cancel()
+        let count = max(pageCount, 1)
+        imagePrefetchTask = Task { [weak self] in
+            guard let self else { return }
+            var offsets: [Int] = []
+            for distance in 1...max(radius, 1) {
+                offsets.append(distance)
+                offsets.append(-distance)
+            }
+            for offset in offsets {
+                if Task.isCancelled { return }
+                let target = page + offset
+                guard target >= 0, target < count else { continue }
+                _ = await self.pageImage(chapterId: chapterId, page: target, localPageURLs: nil)
+            }
         }
     }
 

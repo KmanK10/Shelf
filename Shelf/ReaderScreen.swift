@@ -37,16 +37,9 @@ struct ReaderScreen: View {
             }
         }
         .task { await load() }
-        .alert(
-            "Progress wasn’t saved",
-            isPresented: Binding(
-                get: { model.readerSyncError != nil },
-                set: { if !$0 { model.readerSyncError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.readerSyncError ?? "")
+        .onDisappear {
+            // Drop stale sync banners when leaving the reader; local progress is kept.
+            model.readerSyncError = nil
         }
     }
 
@@ -86,13 +79,15 @@ struct ReaderScreen: View {
             } else if current.beginAtStart {
                 startPage = 0
                 scrollAnchor = nil
-                await model.savePosition(
-                    for: ready,
-                    pageIndex: 0,
-                    pageCount: ready.pageCount,
-                    bookScrollId: nil,
-                    keepScroll: false
-                )
+                if model.isOnline {
+                    await model.savePosition(
+                        for: ready,
+                        pageIndex: 0,
+                        pageCount: ready.pageCount,
+                        bookScrollId: nil,
+                        keepScroll: false
+                    )
+                }
             } else {
                 let position = await model.resumePosition(for: ready)
                 startPage = min(max(0, position.pageIndex), count - 1)

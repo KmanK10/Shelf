@@ -16,6 +16,7 @@ struct PdfReaderView: View {
     @State private var didChangePage = false
     @State private var saveTask: Task<Void, Never>?
     @State private var fit = PageFit.page
+    @State private var fitToken = 0
     @State private var textZoom = 1.0
 
     init(launch: ReaderLaunch, startPage: Int, onAdvance: @escaping (ReaderLaunch) -> Void) {
@@ -35,7 +36,7 @@ struct PdfReaderView: View {
             fit: $fit,
             showsTextSize: false,
             textZoom: $textZoom,
-            onResetFit: {},
+            onResetFit: { fitToken += 1 },
             chromeVisible: true,
             onClose: close,
             onPreviousChapter: { Task { await moveChapter(forward: false) } },
@@ -53,6 +54,7 @@ struct PdfReaderView: View {
                         document: document,
                         pageIndex: currentPage,
                         fit: fit,
+                        fitToken: fitToken,
                         rightToLeft: model.readingDirection == .rightToLeft
                     ) { page in
                         guard page != currentPage else { return }
@@ -150,6 +152,7 @@ struct PDFKitView: UIViewRepresentable {
     var document: PDFDocument
     var pageIndex: Int
     var fit: PageFit
+    var fitToken: Int
     var rightToLeft: Bool
     var onPageChange: (Int) -> Void
 
@@ -185,13 +188,15 @@ struct PDFKitView: UIViewRepresentable {
             object: view
         )
         context.coordinator.view = view
+        context.coordinator.fitToken = fitToken
         return view
     }
 
     func updateUIView(_ view: FittingPDFView, context: Context) {
         context.coordinator.onPageChange = onPageChange
         view.semanticContentAttribute = rightToLeft ? .forceRightToLeft : .forceLeftToRight
-        if view.fit != fit {
+        if view.fit != fit || context.coordinator.fitToken != fitToken {
+            context.coordinator.fitToken = fitToken
             view.fit = fit
             view.lockToFit = true
             view.applyFit()
@@ -209,6 +214,7 @@ struct PDFKitView: UIViewRepresentable {
         var startPage: Int
         var ignoreFirst = true
         var ignoreNext = false
+        var fitToken = 0
         weak var view: FittingPDFView?
 
         init(onPageChange: @escaping (Int) -> Void, startPage: Int) {
@@ -255,8 +261,9 @@ final class FittingPDFView: PDFView {
         let size = bounds.size
         guard size.width > 1, size.height > 1, size != laidOutSize else { return }
         laidOutSize = size
-        lockToFit = true
-        applyFit()
+        if lockToFit {
+            applyFit()
+        }
     }
 
     func applyFit() {

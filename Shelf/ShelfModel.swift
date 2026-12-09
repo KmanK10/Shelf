@@ -416,6 +416,12 @@ final class ShelfModel {
         }
     }
 
+    func volumeImage(volumeId: Int) async -> UIImage? {
+        await remoteImage { client, apiKey in
+            client.volumeCoverURL(volumeId: volumeId, apiKey: apiKey)
+        }
+    }
+
     func epubScheme() -> String {
         guard let server = session?.serverURL, let address = try? ServerAddress(userInput: server) else {
             return "https"

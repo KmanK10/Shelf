@@ -9,6 +9,8 @@ struct CoverImage: View {
     }
 
     var kind: Kind
+    var volumeId: Int? = nil
+    var fallbackSeriesId: Int? = nil
     var symbol: String = "book.closed"
 
     @Environment(ShelfModel.self) private var model
@@ -38,7 +40,7 @@ struct CoverImage: View {
         switch kind {
         case .series(let id): return "series-\(id)"
         case .library(let id): return "library-\(id)"
-        case .chapter(let id): return "chapter-\(id)"
+        case .chapter(let id): return "chapter-\(id)-\(volumeId ?? 0)-\(fallbackSeriesId ?? 0)"
         }
     }
 
@@ -49,7 +51,16 @@ struct CoverImage: View {
         case .library(let id):
             return await model.libraryImage(libraryId: id)
         case .chapter(let id):
-            return await model.chapterImage(chapterId: id)
+            if let image = await model.chapterImage(chapterId: id) {
+                return image
+            }
+            if let volumeId, let image = await model.volumeImage(volumeId: volumeId) {
+                return image
+            }
+            if let fallbackSeriesId {
+                return await model.coverImage(seriesId: fallbackSeriesId)
+            }
+            return nil
         }
     }
 }

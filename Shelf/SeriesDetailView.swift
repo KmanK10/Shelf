@@ -32,8 +32,12 @@ struct SeriesDetailView: View {
                                 ChapterDetailView(series: series, chapter: chapter)
                             } label: {
                                 HStack(spacing: 12) {
-                                    CoverImage(kind: .chapter(chapter.id))
-                                        .frame(width: 52, height: 78)
+                                    CoverImage(
+                                        kind: .chapter(chapter.id),
+                                        volumeId: chapter.volumeId,
+                                        fallbackSeriesId: series.id
+                                    )
+                                    .frame(width: 64, height: 96)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(chapter.displayTitle)
                                             .foregroundStyle(.primary)
@@ -150,7 +154,8 @@ private struct ChapterMenu: View {
             Button("Download", action: onDownload)
         } label: {
             Image(systemName: "ellipsis")
-                .frame(width: 32, height: 44)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)

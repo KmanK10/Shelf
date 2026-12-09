@@ -108,7 +108,7 @@ struct ReaderFrame<Content: View>: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
@@ -124,75 +124,115 @@ struct ReaderFrame<Content: View>: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Spacer()
-            Menu {
-                if showsFit {
-                    Picker("Fit", selection: $fit) {
-                        ForEach(PageFit.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                }
-                if showsTextSize {
-                    Button("Smaller text") { textZoom = max(0.8, textZoom - 0.15) }
-                    Button("Default text") { textZoom = 1; onResetFit() }
-                    Button("Larger text") { textZoom = min(1.6, textZoom + 0.15) }
-                    Button("Fit width") { textZoom = 1; onResetFit() }
-                }
-                Button(currentBookmark == nil ? "Bookmark Page" : "Remove Bookmark") {
-                    toggleBookmark()
-                }
-                Button("Bookmarks") { showsBookmarks = true }
-                Button("Chapters") { showsChapters = true }
-                if let onContents {
-                    Button("Contents", action: onContents)
-                }
-                if showsDirection {
-                    Button(model.readingDirection == .rightToLeft ? "Left to right" : "Right to left") {
-                        model.readingDirection = model.readingDirection == .leftToRight ? .rightToLeft : .leftToRight
-                    }
-                }
-                Divider()
-                Button("Previous chapter", action: onPreviousChapter)
-                Button("Next chapter", action: onNextChapter)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.title3)
+            Spacer(minLength: 4)
+            Text(percentText)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .accessibilityLabel("\(percentText) through this book")
+            Button(action: toggleBookmark) {
+                Image(systemName: currentBookmark == nil ? "bookmark" : "bookmark.fill")
                     .frame(width: 36, height: 36)
             }
-            .accessibilityLabel("Reader actions")
+            .accessibilityLabel(currentBookmark == nil ? "Bookmark page" : "Remove bookmark")
+            Button {
+                showsChapters = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Chapters")
+            Button {
+                showsBookmarks = true
+            } label: {
+                Image(systemName: "bookmark.square")
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Bookmarks")
+            if onContents != nil || showsDirection {
+                Menu {
+                    if let onContents {
+                        Button("Contents", action: onContents)
+                    }
+                    if showsDirection {
+                        Button(model.readingDirection == .rightToLeft ? "Left to right" : "Right to left") {
+                            model.readingDirection = model.readingDirection == .leftToRight ? .rightToLeft : .leftToRight
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("More")
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .background(.ultraThinMaterial)
     }
 
     private var bottomBar: some View {
-        HStack {
-            Button {
-                pageIndex = max(0, pageIndex - 1)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .frame(width: 44, height: 36)
+        VStack(spacing: 6) {
+            if showsFit {
+                HStack(spacing: 6) {
+                    ForEach(PageFit.allCases) { mode in
+                        Button {
+                            fit = mode
+                            onResetFit()
+                        } label: {
+                            Text(mode.title)
+                                .font(.caption.weight(fit == mode ? .semibold : .regular))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(fit == mode ? Color.primary.opacity(0.16) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
-            .disabled(pageIndex <= 0)
-            .accessibilityLabel("Previous page")
-            Spacer()
-            Text("\(percentText) · \(pageIndex + 1) / \(count)")
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button {
-                pageIndex = min(count - 1, pageIndex + 1)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .frame(width: 44, height: 36)
+            if showsTextSize {
+                HStack(spacing: 16) {
+                    Button("Smaller") { textZoom = max(0.8, textZoom - 0.15) }
+                    Button("Fit") { textZoom = 1; onResetFit() }
+                    Button("Larger") { textZoom = min(1.8, textZoom + 0.15) }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
             }
-            .disabled(pageIndex >= count - 1)
-            .accessibilityLabel("Next page")
+            HStack(spacing: 4) {
+                Button(action: onPreviousChapter) {
+                    Image(systemName: "chevron.backward.2")
+                        .frame(width: 40, height: 36)
+                }
+                .accessibilityLabel("Previous chapter")
+                Button {
+                    pageIndex = max(0, pageIndex - 1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 40, height: 36)
+                }
+                .disabled(pageIndex <= 0)
+                .accessibilityLabel("Previous page")
+                Spacer(minLength: 4)
+                Text("\(pageIndex + 1) / \(count)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button {
+                    pageIndex = min(count - 1, pageIndex + 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .frame(width: 40, height: 36)
+                }
+                .disabled(pageIndex >= count - 1)
+                .accessibilityLabel("Next page")
+                Button(action: onNextChapter) {
+                    Image(systemName: "chevron.forward.2")
+                        .frame(width: 40, height: 36)
+                }
+                .accessibilityLabel("Next chapter")
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .background(.ultraThinMaterial)
     }
 

@@ -220,6 +220,9 @@ struct EpubWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = .clear
         webView.navigationDelegate = context.coordinator
         webView.pageZoom = CGFloat(pageZoom)
+        webView.scrollView.minimumZoomScale = 1
+        webView.scrollView.maximumZoomScale = 3
+        webView.scrollView.bouncesZoom = true
         context.coordinator.anchor = scrollAnchor
         context.coordinator.fitToken = fitToken
         return webView
@@ -236,6 +239,8 @@ struct EpubWebView: UIViewRepresentable {
         if context.coordinator.fitToken != fitToken {
             context.coordinator.fitToken = fitToken
             webView.pageZoom = 1
+            webView.scrollView.minimumZoomScale = 1
+            webView.scrollView.maximumZoomScale = 3
             webView.scrollView.setZoomScale(1, animated: false)
         }
         guard context.coordinator.rendered != html else { return }
@@ -268,6 +273,8 @@ struct EpubWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            webView.scrollView.minimumZoomScale = 1
+            webView.scrollView.maximumZoomScale = 3
             guard let anchor, !anchor.isEmpty else { return }
             let escaped = anchor
                 .replacingOccurrences(of: "\\", with: "\\\\")

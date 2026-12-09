@@ -51,6 +51,14 @@ final class ServerAddressTests: XCTestCase {
             client.pdfURL(chapterId: 9, apiKey: "shelfkey")?.absoluteString,
             "https://kavita.example/api/Reader/pdf?chapterId=9&apiKey=shelfkey"
         )
+        XCTAssertEqual(
+            client.chapterCoverURL(chapterId: 9, apiKey: "shelfkey")?.absoluteString,
+            "https://kavita.example/api/Image/chapter-cover?chapterId=9&apiKey=shelfkey"
+        )
+        XCTAssertEqual(
+            client.volumeCoverURL(volumeId: 3, apiKey: "shelfkey")?.absoluteString,
+            "https://kavita.example/api/Image/volume-cover?volumeId=3&apiKey=shelfkey"
+        )
     }
 }
 

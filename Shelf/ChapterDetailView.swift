@@ -21,40 +21,91 @@ struct ChapterDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                CoverImage(kind: .chapter(detail.id))
-                    .frame(width: 180, height: 270)
-                    .frame(maxWidth: .infinity)
+                HStack(alignment: .top, spacing: 16) {
+                    CoverImage(
+                        kind: .chapter(detail.id),
+                        volumeId: detail.volumeId,
+                        fallbackSeriesId: series.id
+                    )
+                    .frame(width: 132, height: 198)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(detail.displayTitle)
-                        .font(.title2.weight(.semibold))
-                    Text(series.displayName)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(detail.displayTitle)
+                            .font(.title2.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let authorLine {
+                            Text(authorLine)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(series.displayName)
+                            .font(.subheadline)
+                        if let publicationText {
+                            Text(publicationText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(progressLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 VStack(spacing: 10) {
                     if detail.canResume {
-                        actionButton("Resume", systemImage: "book") {
+                        Button {
                             model.open(chapter: detail, series: series, fromStart: false)
+                        } label: {
+                            Label("Resume", systemImage: "book")
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+
+                        Button {
+                            model.open(chapter: detail, series: series, fromStart: true)
+                        } label: {
+                            Label("Start from Beginning", systemImage: "arrow.counterclockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    } else {
+                        Button {
+                            model.open(chapter: detail, series: series, fromStart: true)
+                        } label: {
+                            Label("Start from Beginning", systemImage: "book")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
                     }
-                    actionButton("Start from Beginning", systemImage: "arrow.counterclockwise") {
-                        model.open(chapter: detail, series: series, fromStart: true)
-                    }
+
                     if !detail.isFinished {
-                        actionButton("Mark as Read", systemImage: "checkmark.circle") {
+                        Button {
                             Task { await mark(read: true) }
+                        } label: {
+                            Label("Mark as Read", systemImage: "checkmark.circle")
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.bordered)
                     }
                     if detail.pagesReadCount > 0 {
-                        actionButton("Mark as Unread", systemImage: "circle") {
+                        Button {
                             Task { await mark(read: false) }
+                        } label: {
+                            Label("Mark as Unread", systemImage: "circle")
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.bordered)
                     }
-                    actionButton("Download", systemImage: "square.and.arrow.down") {
+                    Button {
                         Task { await download() }
+                    } label: {
+                        Label("Download", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
                 }
                 .disabled(isWorking)
 
@@ -64,12 +115,11 @@ struct ChapterDetailView: View {
                             .font(.headline)
                         Text(summary)
                             .font(.body)
-                            .foregroundStyle(.primary)
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 0) {
-                    metadataRow("Author", joined(detail.writers) ?? joined(metadata?.writers))
+                    metadataRow("Author", authorLine)
                     metadataRow("Publication date", publicationText)
                     metadataRow("Series", series.displayName)
                     metadataRow("Volume", detail.volumeTitle)
@@ -109,16 +159,18 @@ struct ChapterDetailView: View {
         }
     }
 
-    private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    private var authorLine: String? {
+        joined(detail.writers) ?? joined(metadata?.writers)
+    }
+
+    private var progressLabel: String {
+        if detail.isFinished { return "Read" }
+        if detail.canResume, detail.pageCount > 0 {
+            let pct = Int((Double(detail.pagesReadCount) / Double(detail.pageCount) * 100).rounded())
+            return "\(pct)% read"
         }
-        .buttonStyle(.plain)
+        if detail.pageCount > 0 { return "\(detail.pageCount) pages" }
+        return "Unread"
     }
 
     private var preferredSummary: String? {

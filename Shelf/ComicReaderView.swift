@@ -13,6 +13,7 @@ struct ComicReaderView: View {
     @State private var showsChrome = true
     @State private var saveTask: Task<Void, Never>?
     @State private var fit = PageFit.page
+    @State private var fitToken = 0
     @State private var textZoom = 1.0
 
     init(launch: ReaderLaunch, startPage: Int, onAdvance: @escaping (ReaderLaunch) -> Void) {
@@ -32,7 +33,7 @@ struct ComicReaderView: View {
             fit: $fit,
             showsTextSize: false,
             textZoom: $textZoom,
-            onResetFit: {},
+            onResetFit: { fitToken += 1 },
             chromeVisible: showsChrome,
             onClose: close,
             onPreviousChapter: { Task { await moveChapter(forward: false) } },
@@ -44,6 +45,7 @@ struct ComicReaderView: View {
                 pageCount: max(launch.pageCount, 1),
                 pageIndex: currentPage,
                 fit: fit,
+                fitToken: fitToken,
                 rightToLeft: model.readingDirection == .rightToLeft,
                 loadImage: { page in
                     await model.pageImage(chapterId: launch.chapterId, page: page)
@@ -118,6 +120,7 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
     var pageCount: Int
     var pageIndex: Int
     var fit: PageFit
+    var fitToken: Int
     var rightToLeft: Bool
     var loadImage: (Int) async -> UIImage?
     var onPageChange: (Int) -> Void
@@ -129,6 +132,7 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
         controller.fit = fit
+        context.coordinator.fitToken = fitToken
         return controller
     }
 
@@ -136,8 +140,17 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.loadImage = loadImage
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
-        controller.apply(fit: fit)
+        if controller.fit != fit || context.coordinator.fitToken != fitToken {
+            context.coordinator.fitToken = fitToken
+            controller.resetFit(fit)
+        }
         controller.show(page: pageIndex)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var fitToken = 0
     }
 }
 
@@ -209,12 +222,12 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
         onPageChange?(page.index)
     }
 
-    func apply(fit: PageFit) {
-        guard self.fit != fit else { return }
+    func resetFit(_ fit: PageFit) {
         self.fit = fit
         for case let page as ZoomPageController in pageViewController.viewControllers ?? [] {
             page.apply(fit: fit, resetZoom: true)
         }
+        setPagingEnabled(true)
     }
 
     func show(page index: Int) {
@@ -227,6 +240,11 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
 
     func setPagingEnabled(_ enabled: Bool) {
         pageViewController.dataSource = enabled ? self : nil
+        for subview in pageViewController.view.subviews {
+            guard let scroll = subview as? UIScrollView else { continue }
+            scroll.isScrollEnabled = enabled
+            scroll.pinchGestureRecognizer?.isEnabled = false
+        }
     }
 
     private func makePage(_ index: Int) -> ZoomPageController {
@@ -274,6 +292,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.showsVerticalScrollIndicator = false
         scrollView.backgroundColor = .black
         scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.bouncesZoom = true
         imageView.contentMode = .scaleAspectFit
         view.addSubview(scrollView)
         scrollView.addSubview(imageView)
@@ -333,15 +352,17 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerImage()
+        let zoomed = scrollView.zoomScale > fittedScale() * 1.04
+        onZoomed?(zoomed)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         isZooming = false
         let target = fittedScale()
-        let nearFit = abs(scale - target) < 0.05
+        let nearFit = scale <= target * 1.08
         userZoomed = !nearFit
         if nearFit {
-            scrollView.setZoomScale(target, animated: false)
+            scrollView.setZoomScale(target, animated: true)
         }
         centerImage()
         onZoomed?(userZoomed)

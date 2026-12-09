@@ -3,7 +3,6 @@ import ShelfCore
 
 struct SettingsView: View {
     @Environment(ShelfModel.self) private var model
-    @State private var confirmSignOut = false
     @State private var confirmSignOutAll = false
     @State private var showAddSource = false
 
@@ -12,8 +11,8 @@ struct SettingsView: View {
             Form {
                 Section("Sources") {
                     ForEach(model.accounts) { account in
-                        Button {
-                            Task { await model.switchAccount(id: account.id) }
+                        NavigationLink {
+                            SourceDetailView(accountId: account.id)
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
                                 Image(systemName: account.kind == .kavita ? "books.vertical" : "headphones")
@@ -27,7 +26,7 @@ struct SettingsView: View {
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
-                                Spacer()
+                                Spacer(minLength: 8)
                                 if account.id == model.session?.id {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(.tint)
@@ -40,17 +39,6 @@ struct SettingsView: View {
                         showAddSource = true
                     } label: {
                         Label("Add Source", systemImage: "plus.circle")
-                    }
-                }
-
-                if let session = model.session {
-                    Section("Active account") {
-                        LabeledContent("Username", value: session.username)
-                        LabeledContent("Server", value: session.serverURL)
-                        LabeledContent("Source", value: session.sourceTitle)
-                        if let version = session.kavitaVersion, !version.isEmpty {
-                            LabeledContent("Version", value: version)
-                        }
                     }
                 }
 
@@ -86,11 +74,8 @@ struct SettingsView: View {
                     Text("Use this for a self-signed HTTPS certificate on your server.")
                 }
 
-                Section {
-                    Button("Sign Out", role: .destructive) {
-                        confirmSignOut = true
-                    }
-                    if model.accounts.count > 1 {
+                if model.accounts.count > 1 {
+                    Section {
                         Button("Sign Out of All Sources", role: .destructive) {
                             confirmSignOutAll = true
                         }
@@ -98,12 +83,6 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .confirmationDialog("Sign out of this source?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("Sign Out", role: .destructive) { model.signOut() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Shelf removes this account from the Keychain. Other saved sources stay signed in.")
-            }
             .confirmationDialog("Sign out of every source?", isPresented: $confirmSignOutAll, titleVisibility: .visible) {
                 Button("Sign Out All", role: .destructive) { model.signOutAll() }
                 Button("Cancel", role: .cancel) {}
@@ -113,6 +92,85 @@ struct SettingsView: View {
             .sheet(isPresented: $showAddSource) {
                 AddSourceSheet()
             }
+        }
+    }
+}
+
+private struct SourceDetailView: View {
+    var accountId: String
+
+    @Environment(ShelfModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmSignOut = false
+    @State private var showPassword = false
+
+    private var account: StoredSession? {
+        model.accounts.first(where: { $0.id == accountId }) ?? (model.session?.id == accountId ? model.session : nil)
+    }
+
+    private var isActive: Bool {
+        accountId == model.session?.id
+    }
+
+    var body: some View {
+        Form {
+            if let account {
+                Section("Account") {
+                    LabeledContent("Source", value: account.sourceTitle)
+                    LabeledContent("Server", value: account.serverURL)
+                    LabeledContent("Username", value: account.username)
+                    HStack {
+                        Text("Password")
+                        Spacer()
+                        if showPassword {
+                            Text(account.password)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        } else {
+                            Text(String(repeating: "•", count: max(account.password.count, 8)))
+                                .foregroundStyle(.secondary)
+                        }
+                        Button(showPassword ? "Hide" : "Show") {
+                            showPassword.toggle()
+                        }
+                        .font(.subheadline)
+                    }
+                    if let version = account.kavitaVersion, !version.isEmpty {
+                        LabeledContent("Version", value: version)
+                    }
+                }
+
+                Section {
+                    if isActive {
+                        LabeledContent("Status", value: "Active")
+                    } else {
+                        Button("Use This Source") {
+                            Task {
+                                await model.switchAccount(id: account.id)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button("Sign Out", role: .destructive) {
+                        confirmSignOut = true
+                    }
+                }
+            } else {
+                ContentUnavailableView("Source removed", systemImage: "trash")
+            }
+        }
+        .navigationTitle(account?.accountLabel ?? "Source")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Sign out of this source?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) {
+                model.removeAccount(id: accountId)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Shelf removes this account from the Keychain. Other saved sources stay signed in.")
         }
     }
 }

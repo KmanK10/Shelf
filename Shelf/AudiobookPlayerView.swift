@@ -160,17 +160,13 @@ final class AudiobookPlayerModel {
         let items = urls.map { AVPlayerItem(url: $0) }
         let player = AVQueuePlayer(items: items)
         queue = player
-        duration = durationHint > 1 ? durationHint : {
-            let summed = items.reduce(0.0) { partial, item in
-                let value = item.asset.duration.seconds
-                return partial + (value.isFinite ? value : 0)
-            }
-            return summed > 0 ? summed : 1
-        }()
+        // Prefer the session duration from Audiobookshelf; avoid deprecated AVAsset.duration.
+        duration = durationHint > 1 ? durationHint : 1
         if startAt > 0 {
             seek(to: startAt)
         }
         configureNowPlaying(title: title, artist: artist)
+        Task { await refineDuration(from: items, hint: durationHint) }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
             queue: .main
@@ -244,6 +240,28 @@ final class AudiobookPlayerModel {
         isPlaying = false
         lastTick = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func refineDuration(from items: [AVPlayerItem], hint: Double) async {
+        var total: Double = 0
+        for item in items {
+            if let value = try? await item.asset.load(.duration) {
+                let seconds = value.seconds
+                if seconds.isFinite, seconds > 0 {
+                    total += seconds
+                }
+            }
+        }
+        if total > 1 {
+            duration = total
+            updateNowPlayingElapsed()
+            if var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
+                info[MPMediaItemPropertyPlaybackDuration] = duration
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            }
+        } else if hint > 1 {
+            duration = hint
+        }
     }
 
     private func configureNowPlaying(title: String, artist: String) {

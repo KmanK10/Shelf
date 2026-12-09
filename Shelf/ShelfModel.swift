@@ -285,6 +285,16 @@ final class ShelfModel {
         accounts = []
     }
 
+    /// Removes any saved source by id (active or not).
+    func removeAccount(id: String) {
+        if session?.id == id {
+            removeActiveAccountPreservingOthers()
+            return
+        }
+        try? KeychainStore.deleteAccount(id: id)
+        reloadAccountsFromKeychain()
+    }
+
     func switchAccount(id: String) async {
         guard let next = accounts.first(where: { $0.id == id }) else { return }
         do {

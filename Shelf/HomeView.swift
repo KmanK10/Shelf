@@ -265,8 +265,11 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
     private func downloadMenuButton(for entry: SourcedSeries) -> some View {
-        if let item = model.downloads.first(where: { $0.seriesId == entry.series.id }) {
+        if let item = model.downloads.first(where: {
+            $0.seriesId == entry.series.id && ($0.accountId == nil || $0.accountId == entry.accountId)
+        }) {
             if model.isDownloading(chapterId: item.chapterId) {
                 Text("Downloading…")
             } else {

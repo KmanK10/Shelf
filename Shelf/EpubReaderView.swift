@@ -68,11 +68,14 @@ struct EpubReaderView: View {
             onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
         ) {
             GeometryReader { geo in
-                // Notch clearance stays in SwiftUI (same page background). Chrome
-                // clearance is applied inside the document so text and images share it.
-                let chromeTop: CGFloat = showsChrome ? 56 : 0
+                // Keep inset math in one place inside the document so text and images
+                // share it. Closed chrome: notch only (previously “good” for images).
+                // Open chrome: notch + bar, without stacking an extra SwiftUI pad.
+                let chromeTop: CGFloat = showsChrome
+                    ? geo.safeAreaInsets.top + 40
+                    : geo.safeAreaInsets.top
                 let chromeBottom: CGFloat = showsChrome
-                    ? (geo.safeAreaInsets.bottom + ((webCanGoBack || !pageHistory.isEmpty) ? 132 : 100))
+                    ? geo.safeAreaInsets.bottom + ((webCanGoBack || !pageHistory.isEmpty) ? 96 : 72)
                     : 0
                 ZStack {
                     if isLoading && html.isEmpty && localFileURL == nil {
@@ -104,7 +107,6 @@ struct EpubReaderView: View {
                         )
                     }
                 }
-                .padding(.top, geo.safeAreaInsets.top)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
             .ignoresSafeArea()
@@ -489,7 +491,7 @@ struct EpubWebView: UIViewRepresentable {
                     style.id = 'shelf-chrome';
                     document.head.appendChild(style);
                   }
-                  style.textContent = 'html,body{padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} .book-content{padding-top:12px!important;padding-bottom:24px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;}';
+                  style.textContent = 'html,body{padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} .book-content{padding:8px 16px 20px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;margin:0 auto;}';
                 })();
                 """,
                 completionHandler: nil
@@ -514,8 +516,8 @@ struct EpubWebView: UIViewRepresentable {
                     document.head.appendChild(style);
                   }
                   style.textContent = dark
-                    ? 'html,body{background:#1C1C1E!important;color:#F2F2F7!important;padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} body,body *{color:#F2F2F7!important;} a,a *{color:#64D2FF!important;} .book-content{padding-top:12px!important;padding-bottom:24px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;}'
-                    : 'html,body{background:#FFFFFF!important;color:#111111!important;padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} body,body *{color:#111111!important;} a,a *{color:#007AFF!important;} .book-content{padding-top:12px!important;padding-bottom:24px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;}';
+                    ? 'html,body{background:#1C1C1E!important;color:#F2F2F7!important;padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} body,body *{color:#F2F2F7!important;} a,a *{color:#64D2FF!important;} .book-content{padding:8px 16px 20px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;margin:0 auto;}'
+                    : 'html,body{background:#FFFFFF!important;color:#111111!important;padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} body,body *{color:#111111!important;} a,a *{color:#007AFF!important;} .book-content{padding:8px 16px 20px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;margin:0 auto;}';
                   if (!document.querySelector('meta[name=viewport]')) {
                     var meta = document.createElement('meta');
                     meta.name = 'viewport';

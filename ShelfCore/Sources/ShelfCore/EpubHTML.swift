@@ -23,7 +23,7 @@ public enum EpubHTML {
           :root { color-scheme: light dark; }
           html, body { margin: 0; padding: 0; background: transparent; color: CanvasText; }
           body { font: -apple-system-body; line-height: 1.45; }
-          .book-content { padding: 20px 18px 48px; }
+          .book-content { padding: 8px 16px 28px; }
           img, svg, video { max-width: 100%; height: auto; }
           a { color: LinkText; }
         </style>

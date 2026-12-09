@@ -157,6 +157,9 @@ final class ShelfModel {
     private(set) var activeDownloads: [ActiveDownload] = []
     /// Live fractions keyed by active-download id (`abs:…` / `chapter:…`) for reliable UI updates.
     private(set) var downloadProgressById: [String: Double] = [:]
+    private(set) var recentSearches: [RecentSearchEntry] = []
+    /// Bumped when the Search tab is tapped again while already selected.
+    private(set) var searchFocusNonce: Int = 0
     private(set) var isOnline = true
 
     var hasKavitaAccounts: Bool { accounts.contains { $0.kind == .kavita } }
@@ -227,6 +230,7 @@ final class ShelfModel {
         urlSession = URLSession(configuration: configuration, delegate: trustDelegate, delegateQueue: nil)
         downloads = DownloadStore.loadAll()
         absDownloads = AbsDownloadStore.loadAll()
+        recentSearches = RecentSearchStore.load()
         pathMonitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 guard let self else { return }
@@ -785,24 +789,76 @@ final class ShelfModel {
         try await withClient(accountId: accountId) { try await $0.volumes(seriesId: seriesId) }
     }
 
-    func search(query: String) async throws -> [SourcedSearchHit] {
-        var hits: [SourcedSearchHit] = []
+    func search(query: String) async throws -> [LibrarySearchResult] {
+        var results: [LibrarySearchResult] = []
         var errors: [String] = []
+        var seen = Set<String>()
+
         for account in accounts where account.kind == .kavita {
             do {
                 let group = try await withClient(accountId: account.id) { try await $0.search(query: query) }
                 let label = account.accountLabel
-                hits.append(contentsOf: (group.series ?? []).map {
-                    SourcedSearchHit(accountId: account.id, accountLabel: label, hit: $0)
-                })
+                for hit in group.series ?? [] {
+                    let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .kavita(hit))
+                    guard seen.insert(row.id).inserted else { continue }
+                    results.append(row)
+                }
             } catch {
                 errors.append("\(account.accountLabel): \(error.localizedDescription)")
             }
         }
-        if hits.isEmpty, let first = errors.first {
+
+        for account in accounts where account.kind == .audiobookshelf {
+            do {
+                let libraries = try await withAbsClient(accountId: account.id) { try await $0.libraries() }
+                let label = account.accountLabel
+                for library in libraries {
+                    let items = try await withAbsClient(accountId: account.id) {
+                        try await $0.search(libraryId: library.id, query: query, limit: 24)
+                    }
+                    for item in items {
+                        let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .abs(item))
+                        guard seen.insert(row.id).inserted else { continue }
+                        results.append(row)
+                    }
+                }
+            } catch {
+                errors.append("\(account.accountLabel): \(error.localizedDescription)")
+            }
+        }
+
+        if results.isEmpty, let first = errors.first {
             throw KavitaError.transport(first)
         }
-        return hits
+        return results
+    }
+
+    func recordSearchOpen(_ entry: RecentSearchEntry) {
+        recentSearches = RecentSearchStore.record(entry)
+    }
+
+    func removeRecentSearch(id: String) {
+        recentSearches = RecentSearchStore.remove(id: id)
+    }
+
+    func clearRecentSearches() {
+        RecentSearchStore.clear()
+        recentSearches = []
+    }
+
+    func requestSearchFocus() {
+        searchFocusNonce &+= 1
+    }
+
+    func seriesForSearchHit(accountId: String, hit: SearchHit) async throws -> Series {
+        try await withClient(accountId: accountId) { try await $0.series(id: hit.seriesId) }
+    }
+
+    func seriesForRecent(_ entry: RecentSearchEntry) async throws -> Series {
+        guard entry.kind == .kavitaSeries, let seriesId = Int(entry.entityId) else {
+            throw KavitaError.transport("That recent title isn’t a Kavita series.")
+        }
+        return try await withClient(accountId: entry.accountId) { try await $0.series(id: seriesId) }
     }
 
     func continueReading(_ item: SourcedSeries) async {

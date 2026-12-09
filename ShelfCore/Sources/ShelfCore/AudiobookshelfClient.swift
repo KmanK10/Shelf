@@ -88,6 +88,21 @@ public actor AudiobookshelfClient {
         return try AbsHTTP.decode(AbsLibraryItem.self, from: data)
     }
 
+    /// Search one library (`GET /api/libraries/:id/search?q=`).
+    public func search(libraryId: String, query: String, limit: Int = 24) async throws -> [AbsLibraryItem] {
+        let request = try apiRequest(
+            path: "libraries/\(libraryId)/search",
+            query: [
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "limit", value: String(limit))
+            ]
+        )
+        let (data, _) = try await perform(request)
+        let response = try AbsHTTP.decode(AbsLibrarySearchResponse.self, from: data)
+        let rows = (response.book ?? []) + (response.podcast ?? [])
+        return rows.compactMap(\.libraryItem)
+    }
+
     public func progress(itemId: String) async throws -> AbsMediaProgress? {
         let request = try apiRequest(path: "me/progress/\(itemId)")
         do {

@@ -1,79 +1,52 @@
 import SwiftUI
 import ShelfCore
 
+private struct SeriesSearchDestination: Hashable, Identifiable {
+    var id: String { "\(accountId):\(series.id)" }
+    var accountId: String
+    var series: Series
+}
+
+private struct AbsSearchDestination: Hashable, Identifiable {
+    var id: String { "\(accountId):\(item.id)" }
+    var accountId: String
+    var item: AbsLibraryItem
+}
+
 struct SearchView: View {
     @Environment(ShelfModel.self) private var model
     @State private var query = ""
-    @State private var hits: [SourcedSearchHit] = []
+    @State private var isSearchPresented = false
+    @State private var hits: [LibrarySearchResult] = []
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var seriesDestination: SeriesSearchDestination?
+    @State private var absDestination: AbsSearchDestination?
+    @State private var openingError: String?
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView("Search", systemImage: "magnifyingglass", description: Text("Find a series across your Kavita sources."))
+                if trimmedQuery.isEmpty {
+                    recentList
                 } else if let errorMessage, hits.isEmpty {
                     ContentUnavailableView("Search failed", systemImage: "magnifyingglass", description: Text(errorMessage))
                 } else if hits.isEmpty && !isSearching {
                     ContentUnavailableView.search(text: query)
                 } else {
-                    List(hits) { hit in
-                        Button {
-                            Task {
-                                do {
-                                    try await model.open(hit: hit)
-                                } catch {
-                                    errorMessage = error.localizedDescription
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                CoverImage(accountId: hit.accountId, kind: .series(hit.hit.seriesId))
-                                    .frame(width: 44, height: 66)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(hit.hit.displayName)
-                                        .foregroundStyle(.primary)
-                                    HStack(spacing: 6) {
-                                        Text(hit.accountLabel)
-                                            .font(.caption)
-                                            .foregroundStyle(.tertiary)
-                                        if let library = hit.hit.libraryName, !library.isEmpty {
-                                            Text("·")
-                                                .font(.caption)
-                                                .foregroundStyle(.tertiary)
-                                            Text(library)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .overlay {
-                        if isSearching && hits.isEmpty {
-                            ProgressView()
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom) {
-                        if let errorMessage, !hits.isEmpty {
-                            Text(errorMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .padding()
-                                .frame(maxWidth: .infinity)
-                                .background(.bar)
-                        }
-                    }
+                    resultsList
                 }
             }
             .navigationTitle("Search")
-            .searchable(text: $query, prompt: "Series")
+            .searchable(text: $query, isPresented: $isSearchPresented, prompt: "Titles across your sources")
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !model.isOnline {
-                    Text("You’re offline. Search needs your Kavita sources; open Downloads for saved chapters.")
+                    Text("You’re offline. Search needs the network; open Downloads for saved titles.")
                         .font(.footnote)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -85,7 +58,149 @@ struct SearchView: View {
                 searchTask?.cancel()
                 searchTask = Task { await search(newValue) }
             }
+            .onChange(of: model.searchFocusNonce) { _, _ in
+                isSearchPresented = true
+            }
+            .navigationDestination(item: $seriesDestination) { route in
+                SeriesDetailView(accountId: route.accountId, series: route.series)
+            }
+            .navigationDestination(item: $absDestination) { route in
+                AudiobookDetailView(accountId: route.accountId, item: route.item)
+            }
+            .alert("Couldn’t open", isPresented: Binding(
+                get: { openingError != nil },
+                set: { if !$0 { openingError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(openingError ?? "")
+            }
         }
+    }
+
+    @ViewBuilder
+    private var recentList: some View {
+        if model.recentSearches.isEmpty {
+            ContentUnavailableView(
+                "Search",
+                systemImage: "magnifyingglass",
+                description: Text("Find titles across every signed-in Kavita and Audiobookshelf source. Books you open from search show up here.")
+            )
+        } else {
+            List {
+                Section {
+                    ForEach(model.recentSearches) { entry in
+                        Button {
+                            Task { await openRecent(entry) }
+                        } label: {
+                            recentRow(entry)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button("Remove", role: .destructive) {
+                                model.removeRecentSearch(id: entry.id)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Recent")
+                } footer: {
+                    Button("Clear Recents", role: .destructive) {
+                        model.clearRecentSearches()
+                    }
+                    .font(.footnote)
+                }
+            }
+        }
+    }
+
+    private var resultsList: some View {
+        List(hits) { hit in
+            Button {
+                Task { await openResult(hit) }
+            } label: {
+                resultRow(hit)
+            }
+        }
+        .overlay {
+            if isSearching && hits.isEmpty {
+                ProgressView()
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let errorMessage, !hits.isEmpty {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+            }
+        }
+    }
+
+    private func recentRow(_ entry: RecentSearchEntry) -> some View {
+        HStack(spacing: 12) {
+            recentCover(entry)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.title)
+                    .foregroundStyle(.primary)
+                Text(entry.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func resultRow(_ hit: LibrarySearchResult) -> some View {
+        HStack(spacing: 12) {
+            resultCover(hit)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hit.title)
+                    .foregroundStyle(.primary)
+                Text(hit.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func recentCover(_ entry: RecentSearchEntry) -> some View {
+        switch entry.kind {
+        case .kavitaSeries:
+            if let seriesId = Int(entry.entityId) {
+                CoverImage(accountId: entry.accountId, kind: .series(seriesId))
+                    .frame(width: 44, height: 66)
+            } else {
+                placeholderCover(systemImage: "book.closed")
+            }
+        case .absItem:
+            AbsCoverImage(accountId: entry.accountId, itemId: entry.entityId)
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private func resultCover(_ hit: LibrarySearchResult) -> some View {
+        switch hit.kind {
+        case .kavita(let seriesHit):
+            CoverImage(accountId: hit.accountId, kind: .series(seriesHit.seriesId))
+                .frame(width: 44, height: 66)
+        case .abs(let item):
+            AbsCoverImage(accountId: hit.accountId, itemId: item.id)
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    private func placeholderCover(systemImage: String) -> some View {
+        Image(systemName: systemImage)
+            .frame(width: 44, height: 66)
+            .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.secondary)
     }
 
     private func search(_ text: String) async {
@@ -97,7 +212,7 @@ struct SearchView: View {
         }
         guard model.isOnline else {
             hits = []
-            errorMessage = "You’re offline. Open Downloads for saved chapters."
+            errorMessage = "You’re offline. Open Downloads for saved titles."
             return
         }
         try? await Task.sleep(nanoseconds: 300_000_000)
@@ -113,6 +228,47 @@ struct SearchView: View {
             if !Task.isCancelled {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func openResult(_ hit: LibrarySearchResult) async {
+        model.recordSearchOpen(hit.recentEntry)
+        switch hit.kind {
+        case .kavita(let seriesHit):
+            do {
+                let series = try await model.seriesForSearchHit(accountId: hit.accountId, hit: seriesHit)
+                seriesDestination = SeriesSearchDestination(accountId: hit.accountId, series: series)
+            } catch {
+                openingError = error.localizedDescription
+            }
+        case .abs(let item):
+            absDestination = AbsSearchDestination(accountId: hit.accountId, item: item)
+        }
+    }
+
+    private func openRecent(_ entry: RecentSearchEntry) async {
+        model.recordSearchOpen(entry)
+        switch entry.kind {
+        case .kavitaSeries:
+            do {
+                let series = try await model.seriesForRecent(entry)
+                seriesDestination = SeriesSearchDestination(accountId: entry.accountId, series: series)
+            } catch {
+                openingError = error.localizedDescription
+            }
+        case .absItem:
+            absDestination = AbsSearchDestination(
+                accountId: entry.accountId,
+                item: AbsLibraryItem(
+                    id: entry.entityId,
+                    media: AbsMedia(
+                        metadata: AbsMediaMetadata(
+                            title: entry.title,
+                            authorName: entry.subtitle == entry.accountLabel ? nil : entry.subtitle
+                        )
+                    )
+                )
+            )
         }
     }
 }

@@ -36,6 +36,17 @@ public struct AbsLibraryItemsPage: Codable, Sendable {
     public var limit: Int?
 }
 
+public struct AbsLibrarySearchResponse: Codable, Sendable {
+    public var book: [AbsLibrarySearchResult]?
+    public var podcast: [AbsLibrarySearchResult]?
+}
+
+public struct AbsLibrarySearchResult: Codable, Sendable {
+    public var libraryItem: AbsLibraryItem?
+    public var matchKey: String?
+    public var matchText: String?
+}
+
 public struct AbsLibraryItem: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var libraryId: String?

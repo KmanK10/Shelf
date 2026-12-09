@@ -62,37 +62,43 @@ struct EpubReaderView: View {
             onContents: chapters.isEmpty ? nil : { showsTOC = true },
             onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
         ) {
-            ZStack {
-                if isLoading {
-                    ProgressView("Loading page")
-                } else if let errorMessage {
-                    ContentUnavailableView("Page unavailable", systemImage: "book", description: Text(errorMessage))
-                } else {
-                    EpubWebView(
-                        html: html,
-                        baseURL: htmlBaseURL,
-                        localFileURL: localFileURL,
-                        localRootURL: localRootURL,
-                        scrollAnchor: currentPage == startPage ? scrollAnchor : nil,
-                        pageZoom: textZoom,
-                        fitToken: fitToken,
-                        usesDarkPage: usesDarkPage,
-                        onToggleChrome: { showsChrome.toggle() },
-                        onSwipePage: { forward in
-                            turnPage(forward: forward)
+            GeometryReader { geo in
+                // Own the insets: page background fills the screen (including under
+                // the notch). Text stays below the notch always; chrome adds bar room.
+                let topPad = geo.safeAreaInsets.top + (showsChrome ? 52 : 0)
+                let bottomPad = showsChrome ? geo.safeAreaInsets.bottom + 96 : 0
+                ZStack {
+                    if isLoading && html.isEmpty && localFileURL == nil {
+                        ProgressView("Loading page")
+                    } else if let errorMessage, html.isEmpty, localFileURL == nil {
+                        ContentUnavailableView("Page unavailable", systemImage: "book", description: Text(errorMessage))
+                    } else {
+                        EpubWebView(
+                            html: html,
+                            baseURL: htmlBaseURL,
+                            localFileURL: localFileURL,
+                            localRootURL: localRootURL,
+                            scrollAnchor: currentPage == startPage ? scrollAnchor : nil,
+                            pageZoom: textZoom,
+                            fitToken: fitToken,
+                            usesDarkPage: usesDarkPage,
+                            onToggleChrome: { showsChrome.toggle() },
+                            onSwipePage: { forward in
+                                turnPage(forward: forward)
+                            }
+                        ) { page in
+                            guard page != currentPage, page >= 0, page < max(launch.pageCount, 1) else { return }
+                            currentPage = page
                         }
-                    ) { page in
-                        guard page != currentPage, page >= 0, page < max(launch.pageCount, 1) else { return }
-                        currentPage = page
                     }
                 }
+                .padding(.top, topPad)
+                .padding(.bottom, bottomPad)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Keep page text clear of the reader chrome when it’s visible.
-            .padding(.top, showsChrome ? 52 : 0)
-            .padding(.bottom, showsChrome ? 96 : 0)
+            .ignoresSafeArea()
         }
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).ignoresSafeArea())
         .statusBarHidden(!showsChrome)
         .onChange(of: currentPage) { _, _ in
             didChangePage = true
@@ -150,7 +156,10 @@ struct EpubReaderView: View {
     private func loadPage() async {
         loadGeneration += 1
         let generation = loadGeneration
-        isLoading = true
+        let hadContent = !html.isEmpty || localFileURL != nil
+        if !hadContent {
+            isLoading = true
+        }
         defer {
             if generation == loadGeneration {
                 isLoading = false
@@ -166,12 +175,19 @@ struct EpubReaderView: View {
                 html = ""
                 htmlBaseURL = nil
             } else {
+                // Serve from memory when prefetched so swipes feel like a download.
                 let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
                 guard generation == loadGeneration else { return }
                 html = EpubHTML.document(from: fragment, scheme: model.epubScheme())
                 htmlBaseURL = nil
                 localFileURL = nil
                 localRootURL = nil
+                model.prefetchBookPages(
+                    chapterId: launch.chapterId,
+                    around: currentPage,
+                    pageCount: max(launch.pageCount, 1),
+                    radius: 4
+                )
             }
             errorMessage = nil
             scheduleSave()

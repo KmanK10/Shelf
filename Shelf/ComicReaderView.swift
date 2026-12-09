@@ -42,34 +42,28 @@ struct ComicReaderView: View {
             onContents: nil,
             onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
         ) {
-            // Keep the page view in the chrome-free rect so Fit page/width/height
-            // use the real readable size (not the area under the bars).
-            GeometryReader { geo in
-                let topReserve = showsChrome ? geo.safeAreaInsets.top + 56 : 0
-                let bottomReserve = showsChrome ? geo.safeAreaInsets.bottom + 108 : 0
-                ComicPageControllerRepresentable(
-                    pageCount: max(launch.pageCount, 1),
-                    pageIndex: currentPage,
-                    fit: fit,
-                    fitToken: fitToken,
-                    rightToLeft: model.readingDirection == .rightToLeft,
-                    loadImage: { page in
-                        await model.pageImage(
-                            chapterId: launch.chapterId,
-                            page: page,
-                            localPageURLs: launch.localPageURLs
-                        )
-                    },
-                    onPageChange: { page in
-                        guard page != currentPage else { return }
-                        currentPage = page
-                    },
-                    onToggleChrome: { showsChrome.toggle() }
-                )
-                .padding(.top, topReserve)
-                .padding(.bottom, bottomReserve)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Full-bleed under the notch/chrome. Zoom is only reset by Fit buttons
+            // (fitToken), not by showing or hiding the menu.
+            ComicPageControllerRepresentable(
+                pageCount: max(launch.pageCount, 1),
+                pageIndex: currentPage,
+                fit: fit,
+                fitToken: fitToken,
+                rightToLeft: model.readingDirection == .rightToLeft,
+                loadImage: { page in
+                    await model.pageImage(
+                        chapterId: launch.chapterId,
+                        page: page,
+                        localPageURLs: launch.localPageURLs
+                    )
+                },
+                onPageChange: { page in
+                    guard page != currentPage else { return }
+                    currentPage = page
+                },
+                onToggleChrome: { showsChrome.toggle() }
+            )
+            .ignoresSafeArea()
             .id("\(model.readingDirection)")
         }
         .background(Color.black.ignoresSafeArea())
@@ -78,12 +72,25 @@ struct ComicReaderView: View {
         .onChange(of: currentPage) { _, _ in
             didChangePage = true
             scheduleSave()
+            prefetchAroundCurrentPage()
         }
-        .onChange(of: showsChrome) { _, _ in fitToken += 1 }
+        .onAppear {
+            prefetchAroundCurrentPage()
+        }
         .onDisappear {
             saveTask?.cancel()
             Task { await save(keepScroll: false) }
         }
+    }
+
+    private func prefetchAroundCurrentPage() {
+        model.prefetchPageImages(
+            chapterId: launch.chapterId,
+            around: currentPage,
+            pageCount: max(launch.pageCount, 1),
+            localPageURLs: launch.localPageURLs,
+            radius: 4
+        )
     }
 
     private func scheduleSave() {
@@ -367,7 +374,8 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         guard size.width > 1, size.height > 1, !isZooming else { return }
         guard size != laidOutSize || pendingFitReset else { return }
         laidOutSize = size
-        layoutImage(resetZoom: pendingFitReset || !userZoomed)
+        // Never clear a manual pinch just because layout ran (e.g. chrome toggle).
+        layoutImage(resetZoom: pendingFitReset)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -379,6 +387,8 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerImage()
         let zoomed = scrollView.zoomScale > 1.04
+        userZoomed = zoomed
+        updateScrollEnabled()
         onZoomed?(zoomed)
     }
 
@@ -390,6 +400,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             scrollView.setZoomScale(1, animated: true)
             userZoomed = false
         }
+        updateScrollEnabled()
         centerImage()
         onZoomed?(userZoomed)
     }
@@ -468,7 +479,27 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             scrollView.zoomScale = 1
         }
         pendingFitReset = false
+        updateScrollEnabled()
         centerImage()
+    }
+
+    /// At the default fit, prefer page turns over panning. Fit height especially
+    /// makes the page wider than the screen; allowing horizontal pan there steals
+    /// fast left/right swipes from the page controller.
+    private func updateScrollEnabled() {
+        if userZoomed || scrollView.zoomScale > 1.04 {
+            scrollView.isScrollEnabled = true
+            scrollView.isDirectionalLockEnabled = true
+            return
+        }
+        switch fit {
+        case .page, .height:
+            scrollView.isScrollEnabled = false
+        case .width:
+            // Tall pages still need vertical scrolling at Fit width.
+            scrollView.isScrollEnabled = scrollView.contentSize.height > scrollView.bounds.height + 1
+            scrollView.isDirectionalLockEnabled = true
+        }
     }
 
     private func centerImage() {

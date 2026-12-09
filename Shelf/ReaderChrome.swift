@@ -55,6 +55,8 @@ struct ReaderFrame<Content: View>: View {
     }
 
     var body: some View {
+        // Chrome overlays the page — it must not inset/crop the reader content.
+        // Material fills the notch/home-indicator; controls stay in the safe area.
         content()
             .overlay(alignment: .top) {
                 if chromeVisible {
@@ -151,7 +153,13 @@ struct ReaderFrame<Content: View>: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
+        .frame(maxWidth: .infinity)
+        .safeAreaPadding(.top)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .top)
+        }
     }
 
     private var bottomBar: some View {
@@ -218,7 +226,13 @@ struct ReaderFrame<Content: View>: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
+        .frame(maxWidth: .infinity)
+        .safeAreaPadding(.bottom)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private func toggleBookmark() {

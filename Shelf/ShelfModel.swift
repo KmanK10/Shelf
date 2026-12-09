@@ -132,6 +132,9 @@ final class ShelfModel {
     @ObservationIgnored private let trustDelegate = TrustDelegate()
     @ObservationIgnored private let urlSession: URLSession
     @ObservationIgnored private let images = NSCache<NSURL, UIImage>()
+    @ObservationIgnored private let bookPages = NSCache<NSString, NSString>()
+    @ObservationIgnored private var bookPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var imagePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathQueue = DispatchQueue(label: "com.kiefermenard.shelf.network")
 
@@ -231,6 +234,11 @@ final class ShelfModel {
         prefilledServer = ""
         prefilledUsername = ""
         images.removeAllObjects()
+        bookPages.removeAllObjects()
+        bookPrefetchTask?.cancel()
+        bookPrefetchTask = nil
+        imagePrefetchTask?.cancel()
+        imagePrefetchTask = nil
     }
 
     func refreshHome() async {
@@ -734,7 +742,35 @@ final class ShelfModel {
     }
 
     func bookPage(chapterId: Int, page: Int) async throws -> String {
-        try await withClient { try await $0.bookPage(chapterId: chapterId, page: page) }
+        let key = "\(chapterId):\(page)" as NSString
+        if let cached = bookPages.object(forKey: key) {
+            return cached as String
+        }
+        let fragment = try await withClient { try await $0.bookPage(chapterId: chapterId, page: page) }
+        bookPages.setObject(fragment as NSString, forKey: key)
+        return fragment
+    }
+
+    /// Warm the next/previous spine pages so online flipping stays download-snappy.
+    func prefetchBookPages(chapterId: Int, around page: Int, pageCount: Int, radius: Int = 4) {
+        bookPrefetchTask?.cancel()
+        let count = max(pageCount, 1)
+        bookPrefetchTask = Task { [weak self] in
+            guard let self else { return }
+            var offsets: [Int] = []
+            for distance in 1...max(radius, 1) {
+                offsets.append(distance)
+                offsets.append(-distance)
+            }
+            for offset in offsets {
+                if Task.isCancelled { return }
+                let target = page + offset
+                guard target >= 0, target < count else { continue }
+                let key = "\(chapterId):\(target)" as NSString
+                if self.bookPages.object(forKey: key) != nil { continue }
+                _ = try? await self.bookPage(chapterId: chapterId, page: target)
+            }
+        }
     }
 
     func bookChapters(chapterId: Int) async throws -> [BookChapterItem] {
@@ -779,6 +815,34 @@ final class ShelfModel {
             }
         } catch {
             return nil
+        }
+    }
+
+    /// Warm nearby comic pages in memory so online flips stay download-snappy.
+    /// Skipped for on-disk downloads — those are already local.
+    func prefetchPageImages(
+        chapterId: Int,
+        around page: Int,
+        pageCount: Int,
+        localPageURLs: [URL]?,
+        radius: Int = 4
+    ) {
+        guard localPageURLs == nil else { return }
+        imagePrefetchTask?.cancel()
+        let count = max(pageCount, 1)
+        imagePrefetchTask = Task { [weak self] in
+            guard let self else { return }
+            var offsets: [Int] = []
+            for distance in 1...max(radius, 1) {
+                offsets.append(distance)
+                offsets.append(-distance)
+            }
+            for offset in offsets {
+                if Task.isCancelled { return }
+                let target = page + offset
+                guard target >= 0, target < count else { continue }
+                _ = await self.pageImage(chapterId: chapterId, page: target, localPageURLs: nil)
+            }
         }
     }
 

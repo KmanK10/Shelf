@@ -104,14 +104,6 @@ struct ReaderFrame<Content: View>: View {
                     .frame(width: 36, height: 36)
             }
             .accessibilityLabel("Close")
-            if canGoBack, let onBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.backward")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                }
-                .accessibilityLabel("Back")
-            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(launch.title)
                     .font(.headline)
@@ -177,6 +169,17 @@ struct ReaderFrame<Content: View>: View {
 
     private var bottomBar: some View {
         VStack(spacing: 6) {
+            if canGoBack, let onBack {
+                Button(action: onBack) {
+                    Label("Back", systemImage: "chevron.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+            }
             if showsFit {
                 HStack(spacing: 6) {
                     ForEach(PageFit.allCases) { mode in

@@ -68,10 +68,12 @@ struct EpubReaderView: View {
             onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
         ) {
             GeometryReader { geo in
-                // Own the insets: page background fills the screen (including under
-                // the notch). Text stays below the notch always; chrome adds bar room.
-                let topPad = geo.safeAreaInsets.top + (showsChrome ? 52 : 0)
-                let bottomPad = showsChrome ? geo.safeAreaInsets.bottom + 96 : 0
+                // Notch clearance stays in SwiftUI (same page background). Chrome
+                // clearance is applied inside the document so text and images share it.
+                let chromeTop: CGFloat = showsChrome ? 56 : 0
+                let chromeBottom: CGFloat = showsChrome
+                    ? (geo.safeAreaInsets.bottom + ((webCanGoBack || !pageHistory.isEmpty) ? 132 : 100))
+                    : 0
                 ZStack {
                     if isLoading && html.isEmpty && localFileURL == nil {
                         ProgressView("Loading page")
@@ -87,6 +89,8 @@ struct EpubReaderView: View {
                             pageZoom: textZoom,
                             fitToken: fitToken,
                             usesDarkPage: usesDarkPage,
+                            chromeTopInset: chromeTop,
+                            chromeBottomInset: chromeBottom,
                             resourceHandler: model.makeEpubResourceHandler(),
                             goBackToken: webBackToken,
                             onToggleChrome: { showsChrome.toggle() },
@@ -100,8 +104,7 @@ struct EpubReaderView: View {
                         )
                     }
                 }
-                .padding(.top, topPad)
-                .padding(.bottom, bottomPad)
+                .padding(.top, geo.safeAreaInsets.top)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
             .ignoresSafeArea()
@@ -297,6 +300,8 @@ struct EpubWebView: UIViewRepresentable {
     var pageZoom: Double
     var fitToken: Int
     var usesDarkPage: Bool
+    var chromeTopInset: CGFloat
+    var chromeBottomInset: CGFloat
     var resourceHandler: EpubResourceSchemeHandler
     var goBackToken: Int
     var onToggleChrome: () -> Void
@@ -335,6 +340,8 @@ struct EpubWebView: UIViewRepresentable {
         context.coordinator.fitToken = fitToken
         context.coordinator.goBackToken = goBackToken
         context.coordinator.usesDarkPage = usesDarkPage
+        context.coordinator.chromeTopInset = chromeTopInset
+        context.coordinator.chromeBottomInset = chromeBottomInset
         context.coordinator.attachGestures(to: webView)
         return webView
     }
@@ -360,7 +367,11 @@ struct EpubWebView: UIViewRepresentable {
         context.coordinator.anchor = scrollAnchor
         context.coordinator.webView = webView
         let themeChanged = context.coordinator.usesDarkPage != usesDarkPage
+        let chromeChanged = context.coordinator.chromeTopInset != chromeTopInset
+            || context.coordinator.chromeBottomInset != chromeBottomInset
         context.coordinator.usesDarkPage = usesDarkPage
+        context.coordinator.chromeTopInset = chromeTopInset
+        context.coordinator.chromeBottomInset = chromeBottomInset
         applyPageColors(to: webView)
         webView.pageZoom = CGFloat(pageZoom)
         if context.coordinator.goBackToken != goBackToken {
@@ -378,6 +389,8 @@ struct EpubWebView: UIViewRepresentable {
         }
         if themeChanged {
             context.coordinator.applyTheme(to: webView)
+        } else if chromeChanged {
+            context.coordinator.applyChromeInsets(to: webView)
         }
 
         if let localFileURL, let localRootURL {
@@ -442,6 +455,8 @@ struct EpubWebView: UIViewRepresentable {
         var fitToken = 0
         var goBackToken = 0
         var usesDarkPage = false
+        var chromeTopInset: CGFloat = 0
+        var chromeBottomInset: CGFloat = 0
 
         init(
             onJump: @escaping (Int) -> Void,
@@ -459,13 +474,39 @@ struct EpubWebView: UIViewRepresentable {
             onCanGoBackChange(value)
         }
 
+        func applyChromeInsets(to webView: WKWebView) {
+            let top = Int(chromeTopInset.rounded())
+            let bottom = Int(chromeBottomInset.rounded())
+            webView.evaluateJavaScript(
+                """
+                (function(){
+                  var root = document.documentElement;
+                  root.style.setProperty('--shelf-top', '\(top)px');
+                  root.style.setProperty('--shelf-bottom', '\(bottom)px');
+                  var style = document.getElementById('shelf-chrome');
+                  if (!style) {
+                    style = document.createElement('style');
+                    style.id = 'shelf-chrome';
+                    document.head.appendChild(style);
+                  }
+                  style.textContent = 'html,body{padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} .book-content{padding-top:12px!important;padding-bottom:24px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;}';
+                })();
+                """,
+                completionHandler: nil
+            )
+        }
+
         func applyTheme(to webView: WKWebView) {
             let dark = usesDarkPage ? "true" : "false"
+            let top = Int(chromeTopInset.rounded())
+            let bottom = Int(chromeBottomInset.rounded())
             webView.evaluateJavaScript(
                 """
                 (function(){
                   var dark = \(dark);
                   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+                  document.documentElement.style.setProperty('--shelf-top', '\(top)px');
+                  document.documentElement.style.setProperty('--shelf-bottom', '\(bottom)px');
                   var style = document.getElementById('shelf-theme');
                   if (!style) {
                     style = document.createElement('style');
@@ -473,8 +514,8 @@ struct EpubWebView: UIViewRepresentable {
                     document.head.appendChild(style);
                   }
                   style.textContent = dark
-                    ? 'html,body{background:#1C1C1E!important;color:#F2F2F7!important;} body,body *{color:#F2F2F7!important;} a,a *{color:#64D2FF!important;} img,svg,video{max-width:100%!important;height:auto;}'
-                    : 'html,body{background:#FFFFFF!important;color:#111111!important;} body,body *{color:#111111!important;} a,a *{color:#007AFF!important;} img,svg,video{max-width:100%!important;height:auto;}';
+                    ? 'html,body{background:#1C1C1E!important;color:#F2F2F7!important;padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} body,body *{color:#F2F2F7!important;} a,a *{color:#64D2FF!important;} .book-content{padding-top:12px!important;padding-bottom:24px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;}'
+                    : 'html,body{background:#FFFFFF!important;color:#111111!important;padding-top:var(--shelf-top,0px)!important;padding-bottom:var(--shelf-bottom,0px)!important;box-sizing:border-box!important;} body,body *{color:#111111!important;} a,a *{color:#007AFF!important;} .book-content{padding-top:12px!important;padding-bottom:24px!important;} img,svg,video{max-width:100%!important;height:auto!important;display:block;}';
                   if (!document.querySelector('meta[name=viewport]')) {
                     var meta = document.createElement('meta');
                     meta.name = 'viewport';

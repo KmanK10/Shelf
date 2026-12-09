@@ -46,15 +46,15 @@ struct AudiobookPlayerView: View {
                 VStack(spacing: 8) {
                     Slider(
                         value: Binding(
-                            get: { player.currentTime },
-                            set: { player.seek(to: $0) }
+                            get: { player.scrubberProgress },
+                            set: { player.seekWithinChapter(to: $0) }
                         ),
-                        in: 0...max(player.duration, 1)
+                        in: 0...max(player.scrubberDuration, 1)
                     )
                     HStack {
-                        Text(player.currentTime.clockString)
+                        Text(player.scrubberProgress.clockString)
                         Spacer()
-                        Text(player.duration.clockString)
+                        Text(player.scrubberDuration.clockString)
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -114,6 +114,26 @@ struct AudiobookPlayerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { close() }
+                }
+                if player.hasChapters {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            ForEach(Array(player.chapterList.enumerated()), id: \.offset) { index, chapter in
+                                Button {
+                                    player.seek(to: chapter.start)
+                                } label: {
+                                    if index == player.currentChapterIndex {
+                                        Label(chapter.title, systemImage: "checkmark")
+                                    } else {
+                                        Text(chapter.title)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "list.bullet")
+                        }
+                        .accessibilityLabel("Chapters")
+                    }
                 }
             }
             .alert("Playback error", isPresented: Binding(
@@ -198,7 +218,7 @@ final class AudiobookPlayerModel {
     private var syncTask: Task<Void, Never>?
     private var listened: Double = 0
     private var lastTick: Date?
-    private var skipIntervalSeconds: Double = 30
+    private var skipIntervalSeconds: Double = 15
     var sessionIdToClose: String?
     var onProgress: ((Double, Double, Double) -> Void)?
 
@@ -208,9 +228,26 @@ final class AudiobookPlayerModel {
 
     var hasChapters: Bool { chapters.count > 1 }
 
+    var chapterList: [AbsStoredChapter] { chapters }
+
     var currentChapterTitle: String? {
         guard hasChapters else { return nil }
-        return chapters.last(where: { $0.start <= currentTime + 0.25 })?.title
+        return currentChapter?.title
+    }
+
+    var currentChapterIndex: Int? {
+        guard hasChapters else { return nil }
+        return chapters.lastIndex(where: { $0.start <= currentTime + 0.25 })
+    }
+
+    /// Elapsed time within the current chapter (or whole book when chapters are unavailable).
+    var scrubberProgress: Double {
+        max(0, currentTime - chapterBounds.start)
+    }
+
+    /// Length of the current chapter (or whole book when chapters are unavailable).
+    var scrubberDuration: Double {
+        max(chapterBounds.end - chapterBounds.start, 1)
     }
 
     func load(
@@ -310,6 +347,12 @@ final class AudiobookPlayerModel {
         }
     }
 
+    func seekWithinChapter(to relativeTime: Double) {
+        let bounds = chapterBounds
+        let clamped = max(0, min(relativeTime, bounds.end - bounds.start))
+        seek(to: bounds.start + clamped)
+    }
+
     func seek(to absoluteTime: Double) {
         let target = max(0, min(absoluteTime, max(duration, 1)))
         let (index, local) = locate(absolute: target)
@@ -342,6 +385,20 @@ final class AudiobookPlayerModel {
         Task.detached(priority: .utility) {
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         }
+    }
+
+    private var currentChapter: AbsStoredChapter? {
+        guard hasChapters else { return nil }
+        return chapters.last(where: { $0.start <= currentTime + 0.25 })
+    }
+
+    private var chapterBounds: (start: Double, end: Double) {
+        guard hasChapters, let index = currentChapterIndex else {
+            return (0, max(duration, 1))
+        }
+        let start = chapters[index].start
+        let end = index + 1 < chapters.count ? chapters[index + 1].start : max(duration, start + 1)
+        return (start, max(end, start + 1))
     }
 
     private func locate(absolute: Double) -> (index: Int, local: Double) {

@@ -196,7 +196,7 @@ final class ShelfModel {
         readingDirection = ReadingDirection(rawValue: storedDirection) ?? .leftToRight
         appearance = AppAppearance(rawValue: storedAppearance) ?? .system
         allowUntrustedCertificates = allowUntrusted
-        skipInterval = storedSkip.flatMap(SkipInterval.init(rawValue:)) ?? .thirty
+        skipInterval = storedSkip.flatMap(SkipInterval.init(rawValue:)) ?? .fifteen
         trustDelegate.allowUntrusted = allowUntrusted
         bookPages.countLimit = 48
         epubResources.countLimit = 256

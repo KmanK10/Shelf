@@ -137,8 +137,7 @@ private struct SourceDetailView: View {
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
+                    PasswordField(text: $password)
                     if let version = account.kavitaVersion, !version.isEmpty {
                         LabeledContent("Version", value: version)
                     }
@@ -247,8 +246,7 @@ private struct AddSourceSheet: View {
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
+                    PasswordField(text: $password)
                 }
                 if let errorMessage {
                     Section {

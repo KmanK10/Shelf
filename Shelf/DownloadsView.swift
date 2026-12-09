@@ -7,15 +7,25 @@ private struct ChapterDestination: Hashable {
     var chapter: Chapter
 }
 
+private struct AbsDestination: Hashable {
+    var accountId: String
+    var item: AbsLibraryItem
+}
+
 struct DownloadsView: View {
     @Environment(ShelfModel.self) private var model
     @State private var errorMessage: String?
     @State private var chapterDestination: ChapterDestination?
+    @State private var absDestination: AbsDestination?
+
+    private var isEmpty: Bool {
+        model.downloads.isEmpty && model.absDownloads.isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if model.downloads.isEmpty {
+                if isEmpty {
                     VStack(spacing: 0) {
                         if !model.isOnline {
                             offlineBanner
@@ -23,7 +33,7 @@ struct DownloadsView: View {
                         ContentUnavailableView(
                             "No downloads",
                             systemImage: "arrow.down.circle",
-                            description: Text("Download a chapter from its detail page or menu. Shelf keeps it here for offline reading.")
+                            description: Text("Download a chapter or audiobook from its detail page or menu. Shelf keeps it here for offline use.")
                         )
                     }
                 } else {
@@ -36,60 +46,28 @@ struct DownloadsView: View {
                                     .listRowBackground(Color.yellow.opacity(0.35))
                             }
                         }
-                        ForEach(model.downloads) { item in
-                            HStack(spacing: 12) {
-                                CoverImage(
-                                    accountId: item.accountId,
-                                    kind: .chapter(item.chapterId),
-                                    volumeId: item.volumeId,
-                                    fallbackSeriesId: item.seriesId
-                                )
-                                .frame(width: 44, height: 66)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .font(.body.weight(.semibold))
-                                    Text(item.seriesTitle)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    HStack(spacing: 6) {
-                                        Text(ByteCountFormatter.string(fromByteCount: Int64(item.fileSize), countStyle: .file))
-                                        if let label = item.accountLabel, !label.isEmpty {
-                                            Text("·")
-                                            Text(label)
-                                        }
-                                    }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        if !model.downloads.isEmpty {
+                            Section("Reading") {
+                                ForEach(model.downloads) { item in
+                                    readingRow(item)
                                 }
-                                Spacer(minLength: 0)
-                                Button("Read") {
-                                    model.openDownload(item)
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                            .contentShape(Rectangle())
-                            .contextMenu {
-                                Button("Read") { model.openDownload(item) }
-                                Button("Go to Book") {
-                                    chapterDestination = ChapterDestination(
-                                        accountId: item.accountId ?? model.session?.id ?? "",
-                                        series: item.asSeries(),
-                                        chapter: item.asChapter()
-                                    )
-                                }
-                                Button("Remove Download", role: .destructive) {
-                                    do {
-                                        try model.removeDownload(item)
-                                    } catch {
-                                        errorMessage = error.localizedDescription
+                                .onDelete { indexSet in
+                                    for index in indexSet {
+                                        try? model.removeDownload(model.downloads[index])
                                     }
                                 }
                             }
                         }
-                        .onDelete { indexSet in
-                            for index in indexSet {
-                                let item = model.downloads[index]
-                                try? model.removeDownload(item)
+                        if !model.absDownloads.isEmpty {
+                            Section("Listening") {
+                                ForEach(model.absDownloads) { item in
+                                    listeningRow(item)
+                                }
+                                .onDelete { indexSet in
+                                    for index in indexSet {
+                                        try? model.removeAbsDownload(model.absDownloads[index])
+                                    }
+                                }
                             }
                         }
                     }
@@ -108,6 +86,122 @@ struct DownloadsView: View {
             }
             .navigationDestination(item: $chapterDestination) { route in
                 ChapterDetailView(accountId: route.accountId, series: route.series, chapter: route.chapter)
+            }
+            .navigationDestination(item: $absDestination) { route in
+                AudiobookDetailView(accountId: route.accountId, item: route.item)
+            }
+        }
+    }
+
+    private func readingRow(_ item: DownloadItem) -> some View {
+        HStack(spacing: 12) {
+            CoverImage(
+                accountId: item.accountId,
+                kind: .chapter(item.chapterId),
+                volumeId: item.volumeId,
+                fallbackSeriesId: item.seriesId
+            )
+            .frame(width: 44, height: 66)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.body.weight(.semibold))
+                Text(item.seriesTitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(item.fileSize), countStyle: .file))
+                    if let label = item.accountLabel, !label.isEmpty {
+                        Text("·")
+                        Text(label)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Read") {
+                model.openDownload(item)
+            }
+            .buttonStyle(.bordered)
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("Read") { model.openDownload(item) }
+            Button("Go to Book") {
+                chapterDestination = ChapterDestination(
+                    accountId: item.accountId ?? model.session?.id ?? "",
+                    series: item.asSeries(),
+                    chapter: item.asChapter()
+                )
+            }
+            Button("Remove Download", role: .destructive) {
+                do {
+                    try model.removeDownload(item)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func listeningRow(_ item: AbsDownloadItem) -> some View {
+        HStack(spacing: 12) {
+            AbsCoverImage(accountId: item.accountId, itemId: item.itemId)
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.body.weight(.semibold))
+                Text(item.author.isEmpty ? "Audiobook" : item.author)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(item.fileSize), countStyle: .file))
+                    if !item.accountLabel.isEmpty {
+                        Text("·")
+                        Text(item.accountLabel)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Listen") {
+                model.openAbsDownload(item)
+            }
+            .buttonStyle(.bordered)
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("Listen") { model.openAbsDownload(item) }
+            Button("Go to Book") {
+                absDestination = AbsDestination(
+                    accountId: item.accountId,
+                    item: AbsLibraryItem(
+                        id: item.itemId,
+                        libraryId: item.libraryId,
+                        mediaType: "book",
+                        media: AbsMedia(
+                            metadata: AbsMediaMetadata(
+                                title: item.title,
+                                authorName: item.author
+                            ),
+                            duration: item.durationSeconds
+                        ),
+                        userMediaProgress: AbsMediaProgress(
+                            libraryItemId: item.itemId,
+                            duration: item.durationSeconds,
+                            currentTime: item.currentTimeSeconds
+                        )
+                    )
+                )
+            }
+            Button("Remove Download", role: .destructive) {
+                do {
+                    try model.removeAbsDownload(item)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
             }
         }
     }

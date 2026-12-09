@@ -52,6 +52,8 @@ struct MainTabView: View {
             if model.hasKavitaAccounts {
                 SearchView()
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            }
+            if model.hasKavitaAccounts || model.hasAudiobookshelfAccounts {
                 DownloadsView()
                     .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
             }

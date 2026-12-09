@@ -95,6 +95,7 @@ struct AudiobookLaunch: Identifiable, Equatable {
     var accountId: String
     var title: String
     var author: String
+    var beginAtStart = false
 }
 
 @MainActor
@@ -118,6 +119,8 @@ final class ShelfModel {
     var prefilledSource: SourceKind = .kavita
     private(set) var downloads: [DownloadItem] = []
     private(set) var downloadingChapterIds: Set<Int> = []
+    private(set) var absDownloads: [AbsDownloadItem] = []
+    private(set) var downloadingAbsItemIds: Set<String> = []
     private(set) var isOnline = true
 
     var hasKavitaAccounts: Bool { accounts.contains { $0.kind == .kavita } }
@@ -177,6 +180,7 @@ final class ShelfModel {
         configuration.waitsForConnectivity = false
         urlSession = URLSession(configuration: configuration, delegate: trustDelegate, delegateQueue: nil)
         downloads = DownloadStore.loadAll()
+        absDownloads = AbsDownloadStore.loadAll()
         pathMonitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 guard let self else { return }
@@ -215,17 +219,15 @@ final class ShelfModel {
         guard !didRestore else { return }
         didRestore = true
         defer { isRestoring = false }
-        guard let session else { return }
+        guard !accounts.isEmpty else { return }
         downloads = DownloadStore.loadAll()
+        absDownloads = AbsDownloadStore.loadAll()
         guard isOnline else {
             homeError = "You’re offline. Open Downloads to read saved chapters."
             return
         }
         await syncDownloadProgressToServer()
         await refreshHome()
-        if accounts.isEmpty {
-            loginMessage = "Sign in again to continue."
-        }
     }
 
     func signIn(server: String, username: String, password: String, kind: SourceKind = .kavita) async throws {
@@ -336,6 +338,7 @@ final class ShelfModel {
     func refreshHome() async {
         guard !accounts.isEmpty else { return }
         downloads = DownloadStore.loadAll()
+        absDownloads = AbsDownloadStore.loadAll()
         guard isOnline else {
             homeError = "You’re offline. Open Downloads to read saved chapters."
             isLoadingHome = false
@@ -378,12 +381,99 @@ final class ShelfModel {
         try await withAbsClient(accountId: accountId) { try await $0.items(in: libraryId, page: page, limit: 50) }
     }
 
-    func openAudiobook(_ item: AbsLibraryItem, accountId: String) {
+    func openAudiobook(_ item: AbsLibraryItem, accountId: String, fromStart: Bool = false) {
         activeAudiobook = AudiobookLaunch(
             id: item.id,
             accountId: accountId,
             title: item.title,
-            author: item.author
+            author: item.author,
+            beginAtStart: fromStart
+        )
+    }
+
+    func absItem(accountId: String, itemId: String) async throws -> AbsLibraryItem {
+        var item = try await withAbsClient(accountId: accountId) { try await $0.item(id: itemId) }
+        if item.userMediaProgress == nil,
+           let progress = try? await withAbsClient(accountId: accountId, { try await $0.progress(itemId: itemId) }) {
+            item.userMediaProgress = progress
+        }
+        return item
+    }
+
+    func markAbsFinished(accountId: String, itemId: String, finished: Bool) async throws {
+        try await withAbsClient(accountId: accountId) { try await $0.markFinished(itemId: itemId, finished: finished) }
+        await refreshHome()
+    }
+
+    func isAbsDownloading(itemId: String) -> Bool {
+        downloadingAbsItemIds.contains(itemId)
+    }
+
+    func isAbsDownloaded(itemId: String) -> Bool {
+        absDownloads.contains { $0.itemId == itemId }
+    }
+
+    @discardableResult
+    func downloadAbsItem(_ item: AbsLibraryItem, accountId: String) async throws -> AbsDownloadItem {
+        guard !downloadingAbsItemIds.contains(item.id) else {
+            if let existing = AbsDownloadStore.item(itemId: item.id) { return existing }
+            throw KavitaError.transport("That download is already in progress.")
+        }
+        downloadingAbsItemIds.insert(item.id)
+        defer { downloadingAbsItemIds.remove(item.id) }
+
+        let detailed = (try? await absItem(accountId: accountId, itemId: item.id)) ?? item
+        let files = detailed.media?.audioFiles ?? []
+        guard !files.isEmpty else {
+            throw KavitaError.transport("This audiobook has no downloadable audio files.")
+        }
+
+        var trackData: [(filename: String, data: Data)] = []
+        for (offset, file) in files.enumerated() {
+            guard let fileId = file.ino, !fileId.isEmpty else { continue }
+            let data = try await withAbsClient(accountId: accountId) {
+                try await $0.downloadFile(itemId: item.id, fileId: fileId)
+            }
+            let ext = file.metadata?.ext?.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let base = file.metadata?.filename?.isEmpty == false
+                ? file.metadata!.filename!
+                : "track-\(offset + 1).\(ext?.isEmpty == false ? ext! : "m4b")"
+            trackData.append((base, data))
+        }
+        guard !trackData.isEmpty else {
+            throw KavitaError.transport("Audiobookshelf did not return downloadable tracks.")
+        }
+
+        let label = account(id: accountId)?.accountLabel ?? "Audiobookshelf"
+        let saved = try AbsDownloadStore.save(
+            item: detailed,
+            accountId: accountId,
+            accountLabel: label,
+            trackData: trackData,
+            currentTimeSeconds: detailed.currentTimeSeconds
+        )
+        absDownloads = AbsDownloadStore.loadAll()
+        return saved
+    }
+
+    func removeAbsDownload(itemId: String) throws {
+        guard let item = AbsDownloadStore.item(itemId: itemId) else { return }
+        try AbsDownloadStore.remove(item)
+        absDownloads = AbsDownloadStore.loadAll()
+    }
+
+    func removeAbsDownload(_ item: AbsDownloadItem) throws {
+        try AbsDownloadStore.remove(item)
+        absDownloads = AbsDownloadStore.loadAll()
+    }
+
+    func openAbsDownload(_ item: AbsDownloadItem) {
+        activeAudiobook = AudiobookLaunch(
+            id: item.itemId,
+            accountId: item.accountId,
+            title: item.title,
+            author: item.author,
+            beginAtStart: false
         )
     }
 
@@ -409,7 +499,20 @@ final class ShelfModel {
         }
     }
 
-    func startAbsPlayback(accountId: String, itemId: String) async throws -> (AbsPlaybackSession, [URL]) {
+    func startAbsPlayback(
+        accountId: String,
+        itemId: String,
+        fromStart: Bool = false
+    ) async throws -> (session: AbsPlaybackSession?, urls: [URL], startAt: Double, durationHint: Double) {
+        if let download = AbsDownloadStore.item(itemId: itemId) {
+            let urls = AbsDownloadStore.localTrackURLs(for: download)
+            guard !urls.isEmpty else {
+                throw KavitaError.transport("This download is missing local audio files.")
+            }
+            let startAt = fromStart ? 0 : max(0, download.currentTimeSeconds)
+            return (nil, urls, startAt, download.durationSeconds)
+        }
+
         let account = try requireAccount(id: accountId)
         let playback = try await withAbsClient(accountId: accountId) {
             try await $0.startPlayback(itemId: itemId, deviceId: account.deviceId)
@@ -421,7 +524,8 @@ final class ShelfModel {
         guard !urls.isEmpty else {
             throw KavitaError.transport("Audiobookshelf did not return playable audio tracks.")
         }
-        return (playback, urls)
+        let remoteStart = playback.currentTime ?? playback.startTime ?? 0
+        return (playback, urls, fromStart ? 0 : remoteStart, playback.duration ?? 0)
     }
 
     func syncAbsProgress(
@@ -433,6 +537,15 @@ final class ShelfModel {
         listened: Double
     ) async {
         let finished = duration > 0 && currentTime >= duration - 1
+        if AbsDownloadStore.item(itemId: itemId) != nil {
+            try? AbsDownloadStore.updateProgress(
+                itemId: itemId,
+                currentTimeSeconds: currentTime,
+                needsSync: true
+            )
+            absDownloads = AbsDownloadStore.loadAll()
+        }
+        guard isOnline, absClients[accountId] != nil else { return }
         try? await withAbsClient(accountId: accountId) {
             try await $0.syncProgress(
                 itemId: itemId,
@@ -445,6 +558,10 @@ final class ShelfModel {
             try? await withAbsClient(accountId: accountId) {
                 try await $0.syncSession(sessionId: sessionId, currentTime: currentTime, timeListening: listened)
             }
+        }
+        if finished || AbsDownloadStore.item(itemId: itemId) != nil {
+            try? AbsDownloadStore.markSynced(itemId: itemId)
+            absDownloads = AbsDownloadStore.loadAll()
         }
     }
 

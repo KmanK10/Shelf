@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import SwiftUI
+import UIKit
 import ShelfCore
 
 struct AudiobookPlayerView: View {
@@ -100,26 +101,32 @@ struct AudiobookPlayerView: View {
 
     private func start() async {
         do {
-            let (session, urls) = try await model.startAbsPlayback(accountId: launch.accountId, itemId: launch.id)
-            player.sessionIdToClose = session.id
+            let playback = try await model.startAbsPlayback(
+                accountId: launch.accountId,
+                itemId: launch.id,
+                fromStart: launch.beginAtStart
+            )
+            player.sessionIdToClose = playback.session?.id
             player.onProgress = { current, duration, listened in
                 Task {
                     await model.syncAbsProgress(
                         accountId: launch.accountId,
                         itemId: launch.id,
-                        sessionId: session.id,
+                        sessionId: playback.session?.id,
                         currentTime: current,
                         duration: duration,
                         listened: listened
                     )
                 }
             }
-            try player.load(
-                urls: urls,
+            let artwork = await model.absCoverImage(accountId: launch.accountId, itemId: launch.id)
+            try await player.load(
+                urls: playback.urls,
                 title: launch.title,
                 artist: launch.author,
-                durationHint: session.duration ?? 0,
-                startAt: session.currentTime ?? session.startTime ?? 0
+                artwork: artwork,
+                durationHint: playback.durationHint,
+                startAt: playback.startAt
             )
             player.play()
         } catch {
@@ -153,10 +160,16 @@ final class AudiobookPlayerModel {
     private(set) var duration: Double = 0
     private(set) var isPlaying = false
 
-    func load(urls: [URL], title: String, artist: String, durationHint: Double, startAt: Double) throws {
+    func load(
+        urls: [URL],
+        title: String,
+        artist: String,
+        artwork: UIImage?,
+        durationHint: Double,
+        startAt: Double
+    ) async throws {
         stop()
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try AVAudioSession.sharedInstance().setActive(true)
+        try await Self.activatePlaybackSession()
 
         let items = urls.map { AVPlayerItem(url: $0) }
         let player = AVQueuePlayer(items: items)
@@ -166,7 +179,7 @@ final class AudiobookPlayerModel {
         if startAt > 0 {
             seek(to: startAt)
         }
-        configureNowPlaying(title: title, artist: artist)
+        configureNowPlaying(title: title, artist: artist, artwork: artwork)
         Task { await refineDuration(from: items, hint: durationHint) }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
@@ -202,6 +215,7 @@ final class AudiobookPlayerModel {
         queue?.play()
         isPlaying = true
         lastTick = Date()
+        updateNowPlayingElapsed()
     }
 
     func togglePlayPause() {
@@ -215,6 +229,7 @@ final class AudiobookPlayerModel {
             isPlaying = true
             lastTick = Date()
         }
+        updateNowPlayingElapsed()
     }
 
     func skip(by seconds: Double) {
@@ -241,6 +256,17 @@ final class AudiobookPlayerModel {
         isPlaying = false
         lastTick = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        Task.detached(priority: .utility) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+
+    private static func activatePlaybackSession() async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+        }.value
     }
 
     private func refineDuration(from items: [AVPlayerItem], hint: Double) async {
@@ -265,13 +291,16 @@ final class AudiobookPlayerModel {
         }
     }
 
-    private func configureNowPlaying(title: String, artist: String) {
+    private func configureNowPlaying(title: String, artist: String, artwork: UIImage?) {
         var info = [String: Any]()
         info[MPMediaItemPropertyTitle] = title
         info[MPMediaItemPropertyArtist] = artist
         info[MPMediaItemPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         info[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -295,6 +324,7 @@ final class AudiobookPlayerModel {
         center.pauseCommand.addTarget { [weak self] _ in
             self?.queue?.pause()
             self?.isPlaying = false
+            self?.updateNowPlayingElapsed()
             return .success
         }
         center.skipForwardCommand.preferredIntervals = [30]
@@ -312,14 +342,6 @@ final class AudiobookPlayerModel {
 
 private extension Double {
     var clockString: String {
-        guard isFinite, !isNaN else { return "0:00" }
-        let total = Int(self.rounded())
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let seconds = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%d:%02d", minutes, seconds)
+        clockLabel
     }
 }

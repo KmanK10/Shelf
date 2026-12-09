@@ -36,8 +36,7 @@ struct LoginView: View {
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
+                    PasswordField(text: $password)
                 } header: {
                     Text(kind.title)
                 } footer: {

@@ -12,31 +12,50 @@ struct AudiobookLibraryView: View {
     @State private var total = 0
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var isWorking = false
 
     var body: some View {
         List {
             ForEach(items) { item in
-                Button {
-                    model.openAudiobook(item, accountId: accountId)
-                } label: {
-                    HStack(spacing: 12) {
-                        AbsCoverImage(accountId: accountId, itemId: item.id)
-                            .frame(width: 52, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title)
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                            if !item.author.isEmpty {
-                                Text(item.author)
-                                    .font(.subheadline)
+                HStack(spacing: 12) {
+                    NavigationLink {
+                        AudiobookDetailView(accountId: accountId, item: item)
+                    } label: {
+                        HStack(spacing: 12) {
+                            AbsCoverImage(accountId: accountId, itemId: item.id)
+                                .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                                if !item.author.isEmpty {
+                                    Text(item.author)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(statusText(item))
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            Spacer(minLength: 0)
                         }
-                        Spacer()
-                        Image(systemName: "play.circle")
-                            .foregroundStyle(.tint)
+                    }
+                    AudiobookMenu(
+                        item: item,
+                        isDownloaded: model.isAbsDownloaded(itemId: item.id),
+                        isDownloading: model.isAbsDownloading(itemId: item.id)
+                    ) { fromStart in
+                        model.openAudiobook(item, accountId: accountId, fromStart: fromStart)
+                    } onMarkFinished: {
+                        Task { await mark(item, finished: true) }
+                    } onMarkUnfinished: {
+                        Task { await mark(item, finished: false) }
+                    } onDownload: {
+                        Task { await download(item) }
+                    } onRemoveDownload: {
+                        Task { await removeDownload(item) }
                     }
                 }
             }
@@ -50,8 +69,8 @@ struct AudiobookLibraryView: View {
         }
         .navigationTitle(library.name)
         .overlay {
-            if isLoading && items.isEmpty {
-                ProgressView()
+            if (isLoading && items.isEmpty) || isWorking {
+                ProgressView(isWorking ? "Working" : "")
             }
         }
         .alert("Couldn’t load audiobooks", isPresented: Binding(
@@ -65,6 +84,23 @@ struct AudiobookLibraryView: View {
         .task {
             await reload()
         }
+    }
+
+    private func statusText(_ item: AbsLibraryItem) -> String {
+        var parts: [String] = []
+        if model.isAbsDownloaded(itemId: item.id) {
+            parts.append("Downloaded")
+        }
+        if item.isFinished {
+            parts.append("Finished")
+        } else if item.canResume, let fraction = item.progressFraction {
+            parts.append("In progress · \(Int((fraction * 100).rounded()))%")
+        } else if item.durationSeconds > 0 {
+            parts.append(item.durationSeconds.clockLabel)
+        } else {
+            parts.append("Not started")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func reload() async {
@@ -82,6 +118,34 @@ struct AudiobookLibraryView: View {
             items.append(contentsOf: response.results)
             total = response.total ?? items.count
             page += 1
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func mark(_ item: AbsLibraryItem, finished: Bool) async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await model.markAbsFinished(accountId: accountId, itemId: item.id, finished: finished)
+            await reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func download(_ item: AbsLibraryItem) async {
+        do {
+            _ = try await model.downloadAbsItem(item, accountId: accountId)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeDownload(_ item: AbsLibraryItem) async {
+        do {
+            try model.removeAbsDownload(itemId: item.id)
         } catch {
             errorMessage = error.localizedDescription
         }

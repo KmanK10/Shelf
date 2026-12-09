@@ -75,6 +75,28 @@ public actor AudiobookshelfClient {
         return try AbsHTTP.decode(AbsLibraryItemsPage.self, from: data)
     }
 
+    public func item(id: String) async throws -> AbsLibraryItem {
+        let request = try apiRequest(
+            path: "items/\(id)",
+            query: [URLQueryItem(name: "expanded", value: "1")]
+        )
+        let (data, _) = try await perform(request)
+        return try AbsHTTP.decode(AbsLibraryItem.self, from: data)
+    }
+
+    public func progress(itemId: String) async throws -> AbsMediaProgress? {
+        let request = try apiRequest(path: "me/progress/\(itemId)")
+        do {
+            let (data, response) = try await perform(request)
+            if response.statusCode == 204 || data.isEmpty {
+                return nil
+            }
+            return try AbsHTTP.decode(AbsMediaProgress.self, from: data)
+        } catch KavitaError.http(404, _) {
+            return nil
+        }
+    }
+
     public func itemsInProgress(limit: Int = 25) async throws -> [AbsLibraryItem] {
         let request = try apiRequest(
             path: "me/items-in-progress",
@@ -135,6 +157,28 @@ public actor AudiobookshelfClient {
         )
         let request = try apiRequest(path: "me/progress/\(itemId)", method: "PATCH", body: body)
         _ = try await perform(request)
+    }
+
+    public func markFinished(itemId: String, finished: Bool) async throws {
+        if finished {
+            try await syncProgress(itemId: itemId, currentTime: 0, duration: 1, isFinished: true)
+        } else {
+            let body = try JSONEncoder().encode(
+                AbsProgressBody(duration: 0, progress: 0, currentTime: 0, isFinished: false)
+            )
+            let request = try apiRequest(path: "me/progress/\(itemId)", method: "PATCH", body: body)
+            _ = try await perform(request)
+        }
+    }
+
+    /// Downloads one audio file for offline listening (`/api/items/:id/file/:ino/download`).
+    public func downloadFile(itemId: String, fileId: String) async throws -> Data {
+        let request = try apiRequest(path: "items/\(itemId)/file/\(fileId)/download")
+        let (data, _) = try await perform(request)
+        guard !data.isEmpty else {
+            throw KavitaError.transport("Audiobookshelf returned an empty audio file.")
+        }
+        return data
     }
 
     public func syncSession(sessionId: String, currentTime: Double, timeListening: Double) async throws {

@@ -78,8 +78,8 @@ struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(model.sourcedListening) { entry in
-                            Button {
-                                model.openAudiobook(entry.item, accountId: entry.accountId)
+                            NavigationLink {
+                                AudiobookDetailView(accountId: entry.accountId, item: entry.item)
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     AbsCoverImage(accountId: entry.accountId, itemId: entry.item.id)
@@ -98,6 +98,23 @@ struct HomeView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                if entry.item.canResume {
+                                    Button("Resume") {
+                                        model.openAudiobook(entry.item, accountId: entry.accountId, fromStart: false)
+                                    }
+                                }
+                                Button("Start from Beginning") {
+                                    model.openAudiobook(entry.item, accountId: entry.accountId, fromStart: true)
+                                }
+                                Button("Mark as Finished") {
+                                    Task { await markListening(entry, finished: true) }
+                                }
+                                Button("Mark as Unfinished") {
+                                    Task { await markListening(entry, finished: false) }
+                                }
+                                absDownloadMenuButton(for: entry)
+                            }
                         }
                     }
                     .padding(.horizontal)
@@ -214,6 +231,40 @@ struct HomeView: View {
     }
 
     @ViewBuilder
+    private func absDownloadMenuButton(for entry: SourcedListeningItem) -> some View {
+        if model.isAbsDownloading(itemId: entry.item.id) {
+            Text("Downloading…")
+        } else if model.isAbsDownloaded(itemId: entry.item.id) {
+            Button("Remove Download", role: .destructive) {
+                do {
+                    try model.removeAbsDownload(itemId: entry.item.id)
+                } catch {
+                    actionError = error.localizedDescription
+                }
+            }
+        } else {
+            Button("Download") {
+                Task { await downloadListening(entry) }
+            }
+        }
+    }
+
+    private func markListening(_ entry: SourcedListeningItem, finished: Bool) async {
+        do {
+            try await model.markAbsFinished(accountId: entry.accountId, itemId: entry.item.id, finished: finished)
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func downloadListening(_ entry: SourcedListeningItem) async {
+        do {
+            _ = try await model.downloadAbsItem(entry.item, accountId: entry.accountId)
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
     private func downloadMenuButton(for entry: SourcedSeries) -> some View {
         if let item = model.downloads.first(where: { $0.seriesId == entry.series.id }) {
             if model.isDownloading(chapterId: item.chapterId) {

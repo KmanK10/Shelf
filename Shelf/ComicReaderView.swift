@@ -42,8 +42,8 @@ struct ComicReaderView: View {
             onContents: nil,
             onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
         ) {
-            // Size the page view to the chrome-free rect so Fit page letterboxes into
-            // the real readable area. Fit width still fills that rect’s width.
+            // Keep the page view in the chrome-free rect so Fit page/width/height
+            // use the real readable size (not the area under the bars).
             GeometryReader { geo in
                 let topReserve = showsChrome ? geo.safeAreaInsets.top + 56 : 0
                 let bottomReserve = showsChrome ? geo.safeAreaInsets.bottom + 108 : 0
@@ -82,7 +82,7 @@ struct ComicReaderView: View {
         .onChange(of: showsChrome) { _, _ in fitToken += 1 }
         .onDisappear {
             saveTask?.cancel()
-            Task { await save(keepScroll: false, force: true) }
+            Task { await save(keepScroll: false) }
         }
     }
 
@@ -91,12 +91,12 @@ struct ComicReaderView: View {
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            await save(keepScroll: false, force: false)
+            await save(keepScroll: false)
         }
     }
 
-    private func save(keepScroll: Bool, force: Bool) async {
-        guard force || didChangePage else { return }
+    private func save(keepScroll: Bool) async {
+        guard didChangePage else { return }
         await model.savePosition(
             for: launch,
             pageIndex: currentPage,
@@ -109,7 +109,7 @@ struct ComicReaderView: View {
     private func close() {
         saveTask?.cancel()
         Task {
-            await save(keepScroll: false, force: true)
+            await save(keepScroll: false)
             dismiss()
         }
     }
@@ -126,7 +126,7 @@ struct ComicReaderView: View {
     }
 
     private func moveChapter(forward: Bool) async {
-        await save(keepScroll: false, force: true)
+        await save(keepScroll: false)
         do {
             guard let next = try await model.adjacentLaunch(after: launch, forward: forward) else { return }
             onAdvance(next)
@@ -296,6 +296,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     private var userZoomed = false
     private var isZooming = false
     private var laidOutSize: CGSize = .zero
+    private var pendingFitReset = false
 
     init(index: Int) {
         self.index = index
@@ -313,7 +314,9 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.backgroundColor = .black
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.bouncesZoom = true
-        imageView.contentMode = .scaleAspectFit
+        // Frame is set to the pixel point size; zoom handles fitting. Aspect-fit here
+        // would fight the zoom math and look massively oversized.
+        imageView.contentMode = .center
         view.addSubview(scrollView)
         scrollView.addSubview(imageView)
         spinner.color = .white
@@ -344,6 +347,9 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             spinner.stopAnimating()
             imageView.image = image
             userZoomed = false
+            // Bounds may still be zero; force a fit once layout catches up.
+            pendingFitReset = true
+            laidOutSize = .zero
             layoutImage(resetZoom: true)
         }
     }
@@ -352,6 +358,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         self.fit = fit
         if resetZoom {
             userZoomed = false
+            pendingFitReset = true
         }
         layoutImage(resetZoom: resetZoom || !userZoomed)
     }
@@ -359,9 +366,13 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = scrollView.bounds.size
-        guard size.width > 1, size.height > 1, size != laidOutSize, !isZooming else { return }
+        guard size.width > 1, size.height > 1, !isZooming else { return }
+        let sizeChanged = size != laidOutSize
+        guard sizeChanged || pendingFitReset || (imageView.image != nil && scrollView.zoomScale <= 1.01 && !userZoomed) else {
+            return
+        }
         laidOutSize = size
-        layoutImage(resetZoom: !userZoomed)
+        layoutImage(resetZoom: pendingFitReset || !userZoomed)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -411,14 +422,19 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.zoom(to: CGRect(origin: origin, size: size), animated: true)
     }
 
-    /// Fit page = whole image visible in this view (letterboxed).
-    /// Fit width = fill the view width (may scroll vertically on tall pages).
+    private func pointSize(for image: UIImage) -> CGSize {
+        // UIImage.size is already in points; keep a sane minimum so empty images don't NaN.
+        CGSize(width: max(image.size.width, 1), height: max(image.size.height, 1))
+    }
+
+    /// Fit page = whole image visible. Fit width = fill width. Fit height = fill height.
     private func baseFitScale() -> CGFloat {
-        guard let image = imageView.image, image.size.width > 1, image.size.height > 1 else { return 1 }
+        guard let image = imageView.image else { return 1 }
+        let imageSize = pointSize(for: image)
         let bounds = scrollView.bounds.size
         guard bounds.width > 1, bounds.height > 1 else { return 1 }
-        let widthScale = bounds.width / image.size.width
-        let heightScale = bounds.height / image.size.height
+        let widthScale = bounds.width / imageSize.width
+        let heightScale = bounds.height / imageSize.height
         switch fit {
         case .page:
             return min(widthScale, heightScale)
@@ -430,20 +446,37 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     }
 
     private func layoutImage(resetZoom: Bool) {
-        guard let image = imageView.image, scrollView.bounds.width > 1, scrollView.bounds.height > 1 else { return }
-        imageView.frame = CGRect(origin: .zero, size: image.size)
+        guard let image = imageView.image else { return }
+        let bounds = scrollView.bounds.size
+        guard bounds.width > 1, bounds.height > 1 else {
+            pendingFitReset = true
+            return
+        }
+
+        let imageSize = pointSize(for: image)
+        imageView.bounds = CGRect(origin: .zero, size: imageSize)
+        imageView.frame = CGRect(origin: .zero, size: imageSize)
+        scrollView.contentSize = imageSize
+
         let fitScale = baseFitScale()
-        // Drop the floor first so an old pinched zoom cannot clamp Fit page upward.
+        // Always open the floor before applying fit so a default zoomScale of 1
+        // (or a prior pinch) cannot leave the page ~5× too large.
         scrollView.minimumZoomScale = 0.01
-        scrollView.maximumZoomScale = max(fitScale * 5, 5)
-        if resetZoom {
+        scrollView.maximumZoomScale = max(fitScale * 5, fitScale + 0.01, 1)
+
+        let shouldReset = resetZoom || pendingFitReset || !userZoomed
+        if shouldReset {
             userZoomed = false
-            scrollView.setZoomScale(fitScale, animated: false)
+            scrollView.zoomScale = fitScale
             onZoomed?(false)
         } else if scrollView.zoomScale < fitScale - 0.001 {
-            scrollView.setZoomScale(fitScale, animated: false)
+            scrollView.zoomScale = fitScale
+        } else if scrollView.zoomScale > fitScale * 1.01 && !userZoomed {
+            scrollView.zoomScale = fitScale
         }
+
         scrollView.minimumZoomScale = fitScale
+        pendingFitReset = false
         centerImage()
     }
 

@@ -10,8 +10,15 @@ struct SeriesDetailView: View {
     @State private var errorMessage: String?
     @State private var isWorking = false
 
-    private var volumeGroups: [Volume] {
-        volumes.filter { !($0.chapters ?? []).isEmpty }
+    /// Flat chapter list for comics and books alike (volume name as subtitle when useful).
+    private var chapters: [(volume: Volume, chapter: Chapter)] {
+        volumes.flatMap { volume in
+            (volume.chapters ?? []).map { (volume, $0) }
+        }
+    }
+
+    private var showsVolumeSubtitle: Bool {
+        volumes.filter { !($0.chapters ?? []).isEmpty }.count > 1
     }
 
     var body: some View {
@@ -23,50 +30,48 @@ struct SeriesDetailView: View {
                 }
             }
 
-            ForEach(volumeGroups) { volume in
-                Section {
-                    ForEach(volume.chapters ?? []) { chapter in
+            ForEach(chapters, id: \.chapter.id) { item in
+                HStack(spacing: 12) {
+                    NavigationLink {
+                        ChapterDetailView(series: series, chapter: item.chapter)
+                    } label: {
                         HStack(spacing: 12) {
-                            NavigationLink {
-                                ChapterDetailView(series: series, chapter: chapter)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    CoverImage(
-                                        kind: .chapter(chapter.id),
-                                        volumeId: chapter.volumeId,
-                                        fallbackSeriesId: series.id
-                                    )
-                                    .frame(width: 64, height: 96)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(chapter.displayTitle)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(2)
-                                        Text(statusText(chapter))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
+                            CoverImage(
+                                kind: .chapter(item.chapter.id),
+                                volumeId: item.chapter.volumeId,
+                                fallbackSeriesId: series.id
+                            )
+                            .frame(width: 64, height: 96)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.chapter.displayTitle)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                if showsVolumeSubtitle {
+                                    Text(item.volume.displayTitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
-                            }
-                            ChapterMenu(
-                                chapter: chapter,
-                                isDownloaded: model.isDownloaded(chapterId: chapter.id),
-                                isDownloading: model.isDownloading(chapterId: chapter.id)
-                            ) { fromStart in
-                                model.open(chapter: chapter, series: series, fromStart: fromStart)
-                            } onMarkRead: {
-                                Task { await mark(chapter, read: true) }
-                            } onMarkUnread: {
-                                Task { await mark(chapter, read: false) }
-                            } onDownload: {
-                                Task { await download(chapter) }
-                            } onRemoveDownload: {
-                                Task { await removeDownload(chapter) }
+                                Text(statusText(item.chapter))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
-                } header: {
-                    if volumeGroups.count > 1 {
-                        Text(volume.displayTitle)
+                    ChapterMenu(
+                        chapter: item.chapter,
+                        isDownloaded: model.isDownloaded(chapterId: item.chapter.id),
+                        isDownloading: model.isDownloading(chapterId: item.chapter.id)
+                    ) { fromStart in
+                        model.open(chapter: item.chapter, series: series, fromStart: fromStart)
+                    } onMarkRead: {
+                        Task { await mark(item.chapter, read: true) }
+                    } onMarkUnread: {
+                        Task { await mark(item.chapter, read: false) }
+                    } onDownload: {
+                        Task { await download(item.chapter) }
+                    } onRemoveDownload: {
+                        Task { await removeDownload(item.chapter) }
                     }
                 }
             }

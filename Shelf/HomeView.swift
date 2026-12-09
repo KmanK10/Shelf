@@ -72,7 +72,10 @@ struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(model.onDeck) { series in
-                            OnDeckCard(series: series) {
+                            OnDeckCard(
+                                series: series,
+                                progressFraction: model.continueProgressFraction(for: series)
+                            ) {
                                 Task { await model.continueReading(series) }
                             } contextMenu: {
                                 Button("Go to Book") {
@@ -210,6 +213,7 @@ struct HomeView: View {
 
 private struct OnDeckCard<Menu: View>: View {
     var series: Series
+    var progressFraction: Double?
     var onTap: () -> Void
     @ViewBuilder var contextMenu: () -> Menu
 
@@ -219,8 +223,8 @@ private struct OnDeckCard<Menu: View>: View {
                 CoverImage(kind: .series(series.id))
                     .frame(width: 112, height: 168)
                     .overlay(alignment: .bottom) {
-                        if let fraction = series.progressFraction {
-                            ProgressView(value: fraction)
+                        if let progressFraction {
+                            ProgressView(value: progressFraction)
                                 .padding(6)
                                 .background(.ultraThinMaterial)
                         }

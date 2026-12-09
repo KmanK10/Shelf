@@ -41,6 +41,8 @@ struct ReaderLaunch: Identifiable, Equatable {
     var localPageURLs: [URL]? = nil
     /// Local EPUB spine XHTML files (DocFragment order) for offline/online download reading.
     var localEpubSpine: [URL]? = nil
+    /// Extract root for local EPUB resource access (CSS/images).
+    var localEpubRoot: URL? = nil
 
     var isLocal: Bool { localFileURL != nil || localPageURLs != nil || localEpubSpine != nil }
 
@@ -442,7 +444,8 @@ final class ShelfModel {
                 pageCount: count,
                 forcedPage: min(startPage, count - 1),
                 localFileURL: fileURL,
-                localEpubSpine: book.spineFiles
+                localEpubSpine: book.spineFiles,
+                localEpubRoot: book.rootURL
             )
         }
     }
@@ -452,6 +455,19 @@ final class ShelfModel {
         guard !pending.isEmpty, isOnline, client != nil else { return }
         var remainingErrors: [String] = []
         for item in pending {
+            var pageCount = max(item.pageCount, 1)
+            var pageIndex = min(max(0, item.pageIndex), pageCount - 1)
+            // Map local EPUB spine progress onto Kavita’s page count when they differ.
+            if ReadingKind.kind(for: item.format) == .epub,
+               let info = try? await withClient({ try await $0.bookInfo(chapterId: item.chapterId) }),
+               let serverPages = info.pages, serverPages > 0 {
+                if pageCount > 1, serverPages != pageCount {
+                    let ratio = Double(pageIndex) / Double(pageCount - 1)
+                    pageIndex = Int((ratio * Double(serverPages - 1)).rounded())
+                }
+                pageCount = serverPages
+                pageIndex = min(max(0, pageIndex), max(pageCount - 1, 0))
+            }
             let launch = ReaderLaunch(
                 chapterId: item.chapterId,
                 seriesId: item.seriesId,
@@ -461,13 +477,13 @@ final class ShelfModel {
                 seriesTitle: item.seriesTitle,
                 format: item.format,
                 koreaderHash: item.koreaderHash,
-                pageCount: max(item.pageCount, 1)
+                pageCount: pageCount
             )
             readerSyncError = nil
             await pushProgress(
                 for: launch,
-                pageIndex: item.pageIndex,
-                pageCount: max(item.pageCount, 1),
+                pageIndex: pageIndex,
+                pageCount: pageCount,
                 bookScrollId: item.bookScrollId,
                 keepScroll: item.bookScrollId != nil
             )
@@ -479,6 +495,22 @@ final class ShelfModel {
         }
         downloads = DownloadStore.loadAll()
         readerSyncError = remainingErrors.first
+        if remainingErrors.isEmpty {
+            await refreshHome()
+        }
+    }
+
+    /// Continue Reading thumbnail progress, preferring in-progress download progress when present.
+    func continueProgressFraction(for series: Series) -> Double? {
+        if let item = downloads.first(where: { $0.seriesId == series.id }), item.pageCount > 0 {
+            let local = min(1, Double(item.pageIndex + 1) / Double(max(item.pageCount, 1)))
+            if let server = series.progressFraction {
+                // While local edits are pending, trust local; otherwise take the farther position.
+                return item.needsSync ? local : max(server, local)
+            }
+            return local
+        }
+        return series.progressFraction
     }
 
     private func isZipFile(_ url: URL) -> Bool {
@@ -541,13 +573,12 @@ final class ShelfModel {
         return updated
     }
 
-    func localEpubPageHTML(for launch: ReaderLaunch, page: Int) throws -> (html: String, baseURL: URL) {
+    func localEpubPage(for launch: ReaderLaunch, page: Int) throws -> (fileURL: URL, rootURL: URL) {
         guard let spine = launch.localEpubSpine, page >= 0, page < spine.count else {
             throw KavitaError.transport("That EPUB page isn’t in the downloaded spine.")
         }
-        let fileURL = spine[page]
-        let raw = try String(contentsOf: fileURL, encoding: .utf8)
-        return (EpubHTML.localDocument(from: raw), fileURL.deletingLastPathComponent())
+        let root = launch.localEpubRoot ?? spine[page].deletingLastPathComponent()
+        return (spine[page], root)
     }
 
     func resumePosition(for launch: ReaderLaunch) async -> DecodedKoreaderPosition {

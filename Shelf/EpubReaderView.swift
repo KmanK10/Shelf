@@ -13,10 +13,13 @@ struct EpubReaderView: View {
     @State private var currentPage: Int
     @State private var html = ""
     @State private var htmlBaseURL: URL?
+    @State private var localFileURL: URL?
+    @State private var localRootURL: URL?
     @State private var chapters: [BookChapterItem] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var showsTOC = false
+    @State private var showsChrome = true
     @State private var saveTask: Task<Void, Never>?
     @State private var didChangePage = false
     @State private var fit = PageFit.page
@@ -43,7 +46,7 @@ struct EpubReaderView: View {
             showsTextSize: true,
             textZoom: $textZoom,
             onResetFit: { fitToken += 1 },
-            chromeVisible: true,
+            chromeVisible: showsChrome,
             onClose: close,
             onPreviousChapter: { Task { await moveChapter(forward: false) } },
             onNextChapter: { Task { await moveChapter(forward: true) } },
@@ -59,9 +62,15 @@ struct EpubReaderView: View {
                     EpubWebView(
                         html: html,
                         baseURL: htmlBaseURL,
+                        localFileURL: localFileURL,
+                        localRootURL: localRootURL,
                         scrollAnchor: currentPage == startPage ? scrollAnchor : nil,
                         pageZoom: textZoom,
-                        fitToken: fitToken
+                        fitToken: fitToken,
+                        onToggleChrome: { showsChrome.toggle() },
+                        onSwipePage: { forward in
+                            turnPage(forward: forward)
+                        }
                     ) { page in
                         guard page != currentPage, page >= 0, page < max(launch.pageCount, 1) else { return }
                         currentPage = page
@@ -69,8 +78,12 @@ struct EpubReaderView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Keep page text clear of the reader chrome when it’s visible.
+            .padding(.top, showsChrome ? 52 : 0)
+            .padding(.bottom, showsChrome ? 96 : 0)
         }
         .background(Color(.systemBackground))
+        .statusBarHidden(!showsChrome)
         .onChange(of: currentPage) { _, _ in
             didChangePage = true
             Task { await loadPage() }
@@ -99,12 +112,18 @@ struct EpubReaderView: View {
         }
         .onDisappear {
             saveTask?.cancel()
-            Task { await save(force: true) }
+            Task { await save() }
         }
     }
 
     private var flattenedChapters: [TOCEntry] {
         flatten(chapters)
+    }
+
+    private func turnPage(forward: Bool) {
+        let next = forward ? currentPage + 1 : currentPage - 1
+        guard next >= 0, next < max(launch.pageCount, 1) else { return }
+        currentPage = next
     }
 
     private func openChapter(_ chapter: Chapter, page: Int?) {
@@ -129,15 +148,20 @@ struct EpubReaderView: View {
         }
         do {
             if launch.localEpubSpine != nil {
-                let local = try model.localEpubPageHTML(for: launch, page: currentPage)
+                let local = try model.localEpubPage(for: launch, page: currentPage)
                 guard generation == loadGeneration else { return }
-                html = local.html
-                htmlBaseURL = local.baseURL
+                // Load the spine file directly so the package’s own CSS/images apply.
+                localFileURL = local.fileURL
+                localRootURL = local.rootURL
+                html = ""
+                htmlBaseURL = nil
             } else {
                 let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
                 guard generation == loadGeneration else { return }
                 html = EpubHTML.document(from: fragment, scheme: model.epubScheme())
                 htmlBaseURL = nil
+                localFileURL = nil
+                localRootURL = nil
             }
             errorMessage = nil
             scheduleSave()
@@ -149,7 +173,6 @@ struct EpubReaderView: View {
 
     private func loadChapters() async {
         if launch.localEpubSpine != nil {
-            // Offline downloads don’t have Kavita’s TOC; spine order is enough to page.
             chapters = []
             return
         }
@@ -162,12 +185,12 @@ struct EpubReaderView: View {
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
-            await save(force: false)
+            await save()
         }
     }
 
-    private func save(force: Bool) async {
-        guard force || didChangePage else { return }
+    private func save() async {
+        guard didChangePage else { return }
         await model.savePosition(
             for: launch,
             pageIndex: currentPage,
@@ -180,13 +203,13 @@ struct EpubReaderView: View {
     private func close() {
         saveTask?.cancel()
         Task {
-            await save(force: true)
+            await save()
             dismiss()
         }
     }
 
     private func moveChapter(forward: Bool) async {
-        await save(force: true)
+        await save()
         do {
             guard let next = try await model.adjacentLaunch(after: launch, forward: forward) else { return }
             onAdvance(next)
@@ -216,18 +239,24 @@ private struct TOCEntry: Identifiable {
 struct EpubWebView: UIViewRepresentable {
     var html: String
     var baseURL: URL?
+    var localFileURL: URL?
+    var localRootURL: URL?
     var scrollAnchor: String?
     var pageZoom: Double
     var fitToken: Int
+    var onToggleChrome: () -> Void
+    var onSwipePage: (Bool) -> Void
     var onJump: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onJump: onJump)
+        Coordinator(onJump: onJump, onToggleChrome: onToggleChrome, onSwipePage: onSwipePage)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let content = WKUserContentController()
         content.add(context.coordinator, name: "shelf")
+        content.add(context.coordinator, name: "shelfChrome")
+        content.addUserScript(WKUserScript(source: Self.interactionScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = content
         configuration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
@@ -242,15 +271,19 @@ struct EpubWebView: UIViewRepresentable {
         webView.scrollView.bouncesZoom = true
         context.coordinator.anchor = scrollAnchor
         context.coordinator.fitToken = fitToken
+        context.coordinator.attachGestures(to: webView)
         return webView
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "shelf")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "shelfChrome")
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onJump = onJump
+        context.coordinator.onToggleChrome = onToggleChrome
+        context.coordinator.onSwipePage = onSwipePage
         context.coordinator.anchor = scrollAnchor
         webView.pageZoom = CGFloat(pageZoom)
         if context.coordinator.fitToken != fitToken {
@@ -260,23 +293,92 @@ struct EpubWebView: UIViewRepresentable {
             webView.scrollView.maximumZoomScale = 3
             webView.scrollView.setZoomScale(1, animated: false)
         }
-        let renderedKey = "\(html)|\(baseURL?.absoluteString ?? "")"
+
+        if let localFileURL, let localRootURL {
+            let key = "file:\(localFileURL.path)"
+            guard context.coordinator.rendered != key else { return }
+            context.coordinator.rendered = key
+            webView.loadFileURL(localFileURL, allowingReadAccessTo: localRootURL)
+            return
+        }
+
+        let renderedKey = "html:\(html)|\(baseURL?.absoluteString ?? "")"
         guard context.coordinator.rendered != renderedKey else { return }
         context.coordinator.rendered = renderedKey
         webView.loadHTMLString(html, baseURL: baseURL)
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    private static var interactionScript: String {
+        """
+        (function () {
+          if (window.__shelfInteractions) return;
+          window.__shelfInteractions = true;
+          document.addEventListener('click', function (event) {
+            var node = event.target;
+            while (node && node !== document) {
+              if (node.getAttribute && node.getAttribute('kavita-page') != null) {
+                event.preventDefault();
+                window.webkit.messageHandlers.shelf.postMessage(node.getAttribute('kavita-page'));
+                return;
+              }
+              if (node.tagName === 'A' || node.tagName === 'BUTTON') {
+                return;
+              }
+              node = node.parentNode;
+            }
+            window.webkit.messageHandlers.shelfChrome.postMessage('toggle');
+          }, true);
+          function shelfScrollTo(xpath) {
+            try {
+              var found = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+              if (found && found.scrollIntoView) found.scrollIntoView({block: 'start'});
+            } catch (error) {}
+          }
+          window.shelfScrollTo = shelfScrollTo;
+        })();
+        """
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIGestureRecognizerDelegate {
         var onJump: (Int) -> Void
+        var onToggleChrome: () -> Void
+        var onSwipePage: (Bool) -> Void
         var rendered = ""
         var anchor: String?
         var fitToken = 0
 
-        init(onJump: @escaping (Int) -> Void) {
+        init(onJump: @escaping (Int) -> Void, onToggleChrome: @escaping () -> Void, onSwipePage: @escaping (Bool) -> Void) {
             self.onJump = onJump
+            self.onToggleChrome = onToggleChrome
+            self.onSwipePage = onSwipePage
+        }
+
+        func attachGestures(to webView: WKWebView) {
+            let left = UISwipeGestureRecognizer(target: self, action: #selector(swipeLeft))
+            left.direction = .left
+            left.delegate = self
+            webView.addGestureRecognizer(left)
+            let right = UISwipeGestureRecognizer(target: self, action: #selector(swipeRight))
+            right.direction = .right
+            right.delegate = self
+            webView.addGestureRecognizer(right)
+        }
+
+        @objc private func swipeLeft() { onSwipePage(true) }
+        @objc private func swipeRight() { onSwipePage(false) }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "shelfChrome" {
+                onToggleChrome()
+                return
+            }
             let page: Int?
             if let number = message.body as? Int {
                 page = number
@@ -293,6 +395,22 @@ struct EpubWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             webView.scrollView.minimumZoomScale = 1
             webView.scrollView.maximumZoomScale = 3
+            // Soften package styles that assume a desktop width.
+            webView.evaluateJavaScript(
+                """
+                (function(){
+                  if (document.querySelector('meta[name=viewport]')) return;
+                  var meta = document.createElement('meta');
+                  meta.name = 'viewport';
+                  meta.content = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=4';
+                  document.head.appendChild(meta);
+                  var style = document.createElement('style');
+                  style.textContent = 'img,svg,video{max-width:100%!important;height:auto;} body{-webkit-text-size-adjust:100%;}';
+                  document.head.appendChild(style);
+                })();
+                """,
+                completionHandler: nil
+            )
             guard let anchor, !anchor.isEmpty else { return }
             let escaped = anchor
                 .replacingOccurrences(of: "\\", with: "\\\\")

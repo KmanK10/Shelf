@@ -10,6 +10,7 @@ struct EpubReaderView: View {
 
     @Environment(ShelfModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var currentPage: Int
     @State private var html = ""
     @State private var htmlBaseURL: URL?
@@ -26,6 +27,14 @@ struct EpubReaderView: View {
     @State private var textZoom = 1.0
     @State private var fitToken = 0
     @State private var loadGeneration = 0
+
+    private var usesDarkPage: Bool {
+        switch model.appearance {
+        case .light: return false
+        case .dark: return true
+        case .system: return colorScheme == .dark
+        }
+    }
 
     init(launch: ReaderLaunch, startPage: Int, scrollAnchor: String?, onAdvance: @escaping (ReaderLaunch) -> Void) {
         self.launch = launch
@@ -67,6 +76,7 @@ struct EpubReaderView: View {
                         scrollAnchor: currentPage == startPage ? scrollAnchor : nil,
                         pageZoom: textZoom,
                         fitToken: fitToken,
+                        usesDarkPage: usesDarkPage,
                         onToggleChrome: { showsChrome.toggle() },
                         onSwipePage: { forward in
                             turnPage(forward: forward)
@@ -183,7 +193,8 @@ struct EpubReaderView: View {
         guard didChangePage else { return }
         saveTask?.cancel()
         saveTask = Task {
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            // Longer debounce so fast page turns don’t spam Kavita.
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
             await save()
         }
@@ -214,7 +225,7 @@ struct EpubReaderView: View {
             guard let next = try await model.adjacentLaunch(after: launch, forward: forward) else { return }
             onAdvance(next)
         } catch {
-            model.readerSyncError = error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -244,6 +255,7 @@ struct EpubWebView: UIViewRepresentable {
     var scrollAnchor: String?
     var pageZoom: Double
     var fitToken: Int
+    var usesDarkPage: Bool
     var onToggleChrome: () -> Void
     var onSwipePage: (Bool) -> Void
     var onJump: (Int) -> Void
@@ -261,9 +273,8 @@ struct EpubWebView: UIViewRepresentable {
         configuration.userContentController = content
         configuration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
+        webView.isOpaque = true
+        applyPageColors(to: webView)
         webView.navigationDelegate = context.coordinator
         webView.pageZoom = CGFloat(pageZoom)
         webView.scrollView.minimumZoomScale = 1
@@ -271,8 +282,16 @@ struct EpubWebView: UIViewRepresentable {
         webView.scrollView.bouncesZoom = true
         context.coordinator.anchor = scrollAnchor
         context.coordinator.fitToken = fitToken
+        context.coordinator.usesDarkPage = usesDarkPage
         context.coordinator.attachGestures(to: webView)
         return webView
+    }
+
+    private func applyPageColors(to webView: WKWebView) {
+        let background: UIColor = usesDarkPage ? UIColor(white: 0.11, alpha: 1) : .white
+        webView.backgroundColor = background
+        webView.scrollView.backgroundColor = background
+        webView.underPageBackgroundColor = background
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -285,6 +304,9 @@ struct EpubWebView: UIViewRepresentable {
         context.coordinator.onToggleChrome = onToggleChrome
         context.coordinator.onSwipePage = onSwipePage
         context.coordinator.anchor = scrollAnchor
+        let themeChanged = context.coordinator.usesDarkPage != usesDarkPage
+        context.coordinator.usesDarkPage = usesDarkPage
+        applyPageColors(to: webView)
         webView.pageZoom = CGFloat(pageZoom)
         if context.coordinator.fitToken != fitToken {
             context.coordinator.fitToken = fitToken
@@ -292,6 +314,9 @@ struct EpubWebView: UIViewRepresentable {
             webView.scrollView.minimumZoomScale = 1
             webView.scrollView.maximumZoomScale = 3
             webView.scrollView.setZoomScale(1, animated: false)
+        }
+        if themeChanged {
+            context.coordinator.applyTheme(to: webView)
         }
 
         if let localFileURL, let localRootURL {
@@ -302,7 +327,7 @@ struct EpubWebView: UIViewRepresentable {
             return
         }
 
-        let renderedKey = "html:\(html)|\(baseURL?.absoluteString ?? "")"
+        let renderedKey = "html:\(html)|\(baseURL?.absoluteString ?? "")|\(usesDarkPage)"
         guard context.coordinator.rendered != renderedKey else { return }
         context.coordinator.rendered = renderedKey
         webView.loadHTMLString(html, baseURL: baseURL)
@@ -346,11 +371,40 @@ struct EpubWebView: UIViewRepresentable {
         var rendered = ""
         var anchor: String?
         var fitToken = 0
+        var usesDarkPage = false
 
         init(onJump: @escaping (Int) -> Void, onToggleChrome: @escaping () -> Void, onSwipePage: @escaping (Bool) -> Void) {
             self.onJump = onJump
             self.onToggleChrome = onToggleChrome
             self.onSwipePage = onSwipePage
+        }
+
+        func applyTheme(to webView: WKWebView) {
+            let dark = usesDarkPage ? "true" : "false"
+            webView.evaluateJavaScript(
+                """
+                (function(){
+                  var dark = \(dark);
+                  document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+                  var style = document.getElementById('shelf-theme');
+                  if (!style) {
+                    style = document.createElement('style');
+                    style.id = 'shelf-theme';
+                    document.head.appendChild(style);
+                  }
+                  style.textContent = dark
+                    ? 'html,body{background:#1C1C1E!important;color:#F2F2F7!important;} body,body *{color:#F2F2F7!important;} a,a *{color:#64D2FF!important;} img,svg,video{max-width:100%!important;height:auto;}'
+                    : 'html,body{background:#FFFFFF!important;color:#111111!important;} body,body *{color:#111111!important;} a,a *{color:#007AFF!important;} img,svg,video{max-width:100%!important;height:auto;}';
+                  if (!document.querySelector('meta[name=viewport]')) {
+                    var meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    meta.content = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=4';
+                    document.head.appendChild(meta);
+                  }
+                })();
+                """,
+                completionHandler: nil
+            )
         }
 
         func attachGestures(to webView: WKWebView) {
@@ -395,22 +449,7 @@ struct EpubWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             webView.scrollView.minimumZoomScale = 1
             webView.scrollView.maximumZoomScale = 3
-            // Soften package styles that assume a desktop width.
-            webView.evaluateJavaScript(
-                """
-                (function(){
-                  if (document.querySelector('meta[name=viewport]')) return;
-                  var meta = document.createElement('meta');
-                  meta.name = 'viewport';
-                  meta.content = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=4';
-                  document.head.appendChild(meta);
-                  var style = document.createElement('style');
-                  style.textContent = 'img,svg,video{max-width:100%!important;height:auto;} body{-webkit-text-size-adjust:100%;}';
-                  document.head.appendChild(style);
-                })();
-                """,
-                completionHandler: nil
-            )
+            applyTheme(to: webView)
             guard let anchor, !anchor.isEmpty else { return }
             let escaped = anchor
                 .replacingOccurrences(of: "\\", with: "\\\\")

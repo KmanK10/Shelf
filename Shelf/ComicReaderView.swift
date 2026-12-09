@@ -314,9 +314,8 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.backgroundColor = .black
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.bouncesZoom = true
-        // Frame is set to the pixel point size; zoom handles fitting. Aspect-fit here
-        // would fight the zoom math and look massively oversized.
-        imageView.contentMode = .center
+        // Image is sized to the current fit at zoomScale 1; pinch zooms from there.
+        imageView.contentMode = .scaleToFill
         view.addSubview(scrollView)
         scrollView.addSubview(imageView)
         spinner.color = .white
@@ -347,7 +346,6 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             spinner.stopAnimating()
             imageView.image = image
             userZoomed = false
-            // Bounds may still be zero; force a fit once layout catches up.
             pendingFitReset = true
             laidOutSize = .zero
             layoutImage(resetZoom: true)
@@ -367,10 +365,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         super.viewDidLayoutSubviews()
         let size = scrollView.bounds.size
         guard size.width > 1, size.height > 1, !isZooming else { return }
-        let sizeChanged = size != laidOutSize
-        guard sizeChanged || pendingFitReset || (imageView.image != nil && scrollView.zoomScale <= 1.01 && !userZoomed) else {
-            return
-        }
+        guard size != laidOutSize || pendingFitReset else { return }
         laidOutSize = size
         layoutImage(resetZoom: pendingFitReset || !userZoomed)
     }
@@ -383,17 +378,16 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerImage()
-        let zoomed = scrollView.zoomScale > baseFitScale() * 1.04
+        let zoomed = scrollView.zoomScale > 1.04
         onZoomed?(zoomed)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         isZooming = false
-        let target = baseFitScale()
-        let nearFit = scale <= target * 1.08
+        let nearFit = scale <= 1.08
         userZoomed = !nearFit
         if nearFit {
-            scrollView.setZoomScale(target, animated: true)
+            scrollView.setZoomScale(1, animated: true)
             userZoomed = false
         }
         centerImage()
@@ -406,33 +400,27 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
         guard imageView.image != nil else { return }
-        let fitScale = baseFitScale()
-        if userZoomed || scrollView.zoomScale > fitScale * 1.08 {
+        if userZoomed || scrollView.zoomScale > 1.08 {
             userZoomed = false
-            scrollView.setZoomScale(fitScale, animated: true)
+            scrollView.setZoomScale(1, animated: true)
             onZoomed?(false)
             return
         }
         userZoomed = true
         onZoomed?(true)
         let point = recognizer.location(in: imageView)
-        let target = min(fitScale * 2.5, scrollView.maximumZoomScale)
+        let target: CGFloat = 2.5
         let size = CGSize(width: scrollView.bounds.width / target, height: scrollView.bounds.height / target)
         let origin = CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
         scrollView.zoom(to: CGRect(origin: origin, size: size), animated: true)
     }
 
     private func pointSize(for image: UIImage) -> CGSize {
-        // UIImage.size is already in points; keep a sane minimum so empty images don't NaN.
         CGSize(width: max(image.size.width, 1), height: max(image.size.height, 1))
     }
 
-    /// Fit page = whole image visible. Fit width = fill width. Fit height = fill height.
-    private func baseFitScale() -> CGFloat {
-        guard let image = imageView.image else { return 1 }
-        let imageSize = pointSize(for: image)
-        let bounds = scrollView.bounds.size
-        guard bounds.width > 1, bounds.height > 1 else { return 1 }
+    /// Scale that maps the image into the scroll view for the current fit mode.
+    private func fitScale(for imageSize: CGSize, bounds: CGSize) -> CGFloat {
         let widthScale = bounds.width / imageSize.width
         let heightScale = bounds.height / imageSize.height
         switch fit {
@@ -445,6 +433,8 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         }
     }
 
+    /// Sizes the image to the chosen fit at zoomScale 1 so Fit controls never
+    /// leave a vanishing/tiny zoom on a full-resolution frame.
     private func layoutImage(resetZoom: Bool) {
         guard let image = imageView.image else { return }
         let bounds = scrollView.bounds.size
@@ -454,28 +444,29 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         }
 
         let imageSize = pointSize(for: image)
-        imageView.bounds = CGRect(origin: .zero, size: imageSize)
-        imageView.frame = CGRect(origin: .zero, size: imageSize)
-        scrollView.contentSize = imageSize
-
-        let fitScale = baseFitScale()
-        // Always open the floor before applying fit so a default zoomScale of 1
-        // (or a prior pinch) cannot leave the page ~5× too large.
-        scrollView.minimumZoomScale = 0.01
-        scrollView.maximumZoomScale = max(fitScale * 5, fitScale + 0.01, 1)
-
-        let shouldReset = resetZoom || pendingFitReset || !userZoomed
-        if shouldReset {
-            userZoomed = false
-            scrollView.zoomScale = fitScale
-            onZoomed?(false)
-        } else if scrollView.zoomScale < fitScale - 0.001 {
-            scrollView.zoomScale = fitScale
-        } else if scrollView.zoomScale > fitScale * 1.01 && !userZoomed {
-            scrollView.zoomScale = fitScale
+        let scale = fitScale(for: imageSize, bounds: bounds)
+        guard scale.isFinite, scale > 0 else {
+            pendingFitReset = true
+            return
         }
 
-        scrollView.minimumZoomScale = fitScale
+        let displaySize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        let shouldReset = resetZoom || pendingFitReset || !userZoomed
+
+        // Reset zoom before changing the zoomable view’s frame.
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 5
+        if shouldReset {
+            userZoomed = false
+            scrollView.zoomScale = 1
+            onZoomed?(false)
+        }
+
+        imageView.frame = CGRect(origin: .zero, size: displaySize)
+        scrollView.contentSize = displaySize
+        if shouldReset || scrollView.zoomScale < 1 {
+            scrollView.zoomScale = 1
+        }
         pendingFitReset = false
         centerImage()
     }

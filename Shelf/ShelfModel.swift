@@ -1,11 +1,13 @@
 import Foundation
 import Network
+import SwiftUI
 import UIKit
 import ShelfCore
 
 enum ShelfDefaults {
     static let direction = "readingDirection"
     static let allowUntrusted = "allowUntrustedCertificates"
+    static let appearance = "appAppearance"
 }
 
 enum ReadingDirection: String, CaseIterable, Identifiable {
@@ -18,6 +20,30 @@ enum ReadingDirection: String, CaseIterable, Identifiable {
         switch self {
         case .leftToRight: return "Left to right"
         case .rightToLeft: return "Right to left"
+        }
+    }
+}
+
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
         }
     }
 }
@@ -86,6 +112,13 @@ final class ShelfModel {
         }
     }
 
+    /// App + book appearance. System follows the phone; Light keeps white book pages.
+    var appearance: AppAppearance {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: ShelfDefaults.appearance)
+        }
+    }
+
     var allowUntrustedCertificates: Bool {
         didSet {
             UserDefaults.standard.set(allowUntrustedCertificates, forKey: ShelfDefaults.allowUntrusted)
@@ -104,8 +137,10 @@ final class ShelfModel {
 
     init() {
         let storedDirection = UserDefaults.standard.string(forKey: ShelfDefaults.direction) ?? ""
+        let storedAppearance = UserDefaults.standard.string(forKey: ShelfDefaults.appearance) ?? ""
         let allowUntrusted = UserDefaults.standard.bool(forKey: ShelfDefaults.allowUntrusted)
         readingDirection = ReadingDirection(rawValue: storedDirection) ?? .leftToRight
+        appearance = AppAppearance(rawValue: storedAppearance) ?? .system
         allowUntrustedCertificates = allowUntrusted
         trustDelegate.allowUntrusted = allowUntrusted
 
@@ -681,9 +716,9 @@ final class ShelfModel {
                     )
                 }
             }
-            readerSyncError = nil
         } catch {
-            readerSyncError = error.localizedDescription
+            // Keep local/download progress; don’t interrupt page turns with a modal.
+            // A later save, reconnect, or app activation retries via needsSync.
         }
     }
 

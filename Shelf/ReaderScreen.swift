@@ -37,16 +37,9 @@ struct ReaderScreen: View {
             }
         }
         .task { await load() }
-        .alert(
-            "Progress wasn’t saved",
-            isPresented: Binding(
-                get: { model.readerSyncError != nil },
-                set: { if !$0 { model.readerSyncError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.readerSyncError ?? "")
+        .onDisappear {
+            // Drop stale sync banners when leaving the reader; local progress is kept.
+            model.readerSyncError = nil
         }
     }
 

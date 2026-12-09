@@ -80,6 +80,13 @@ struct SeriesDetailView: View {
                     }
                 }
             }
+
+            if let source = model.sourceAttribution(accountId: accountId) {
+                Section {
+                    LabeledContent("Server", value: source.server)
+                    LabeledContent("Username", value: source.username)
+                }
+            }
         }
         .navigationTitle(series.displayName)
         .navigationBarTitleDisplayMode(.inline)

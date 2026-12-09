@@ -125,6 +125,10 @@ struct ChapterDetailView: View {
                     metadataRow("ISBN", nonempty(detail.isbn))
                     metadataRow("Age rating", ageRatingText(detail.ageRating ?? metadata?.ageRating))
                     metadataRow("Status", publicationStatusText(detail.publicationStatus ?? metadata?.publicationStatus))
+                    if let source = model.sourceAttribution(accountId: accountId) {
+                        metadataRow("Server", source.server)
+                        metadataRow("Username", source.username)
+                    }
                 }
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
 

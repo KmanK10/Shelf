@@ -164,6 +164,14 @@ final class ShelfModel {
 
     var hasKavitaAccounts: Bool { accounts.contains { $0.kind == .kavita } }
     var hasAudiobookshelfAccounts: Bool { accounts.contains { $0.kind == .audiobookshelf } }
+
+    /// Source kind title (Kavita / Audiobookshelf) and username for detail footers.
+    func sourceAttribution(accountId: String) -> (server: String, username: String)? {
+        guard let account = accounts.first(where: { $0.id == accountId }) ?? (session?.id == accountId ? session : nil) else {
+            return nil
+        }
+        return (account.kind.title, account.username)
+    }
     /// Kept for Settings reading-direction section.
     var isKavitaSession: Bool { hasKavitaAccounts }
     var isAudiobookshelfSession: Bool { hasAudiobookshelfAccounts && !hasKavitaAccounts }

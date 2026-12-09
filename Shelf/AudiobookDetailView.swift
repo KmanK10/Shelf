@@ -134,6 +134,10 @@ struct AudiobookDetailView: View {
                     metadataRow("Genres", joined(detail.media?.metadata?.genres))
                     metadataRow("Duration", detail.durationSeconds > 0 ? detail.durationSeconds.clockLabel : nil)
                     metadataRow("Tracks", trackCountText)
+                    if let source = model.sourceAttribution(accountId: accountId) {
+                        metadataRow("Server", source.server)
+                        metadataRow("Username", source.username)
+                    }
                 }
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
 

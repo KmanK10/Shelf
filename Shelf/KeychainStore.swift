@@ -102,7 +102,7 @@ enum KeychainStore {
         try loadAccounts().active
     }
 
-    /// Upserts `session` and makes it the active account.
+    /// Upserts `session` into the account list.
     static func save(_ session: StoredSession) throws {
         var payload = try loadAccounts()
         if let index = payload.accounts.firstIndex(where: { $0.id == session.id }) {
@@ -118,14 +118,8 @@ enum KeychainStore {
         } else {
             payload.accounts.append(session)
         }
+        // Keep a fallback pointer for legacy call sites that omit accountId.
         payload.activeAccountId = session.id
-        try saveAccounts(payload)
-    }
-
-    static func setActiveAccountId(_ id: String) throws {
-        var payload = try loadAccounts()
-        guard payload.accounts.contains(where: { $0.id == id }) else { return }
-        payload.activeAccountId = id
         try saveAccounts(payload)
     }
 

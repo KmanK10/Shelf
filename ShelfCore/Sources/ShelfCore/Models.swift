@@ -91,7 +91,7 @@ public struct TokenPair: Codable, Sendable, Equatable {
     public var refreshToken: String?
 }
 
-public struct Library: Decodable, Identifiable, Sendable, Equatable {
+public struct Library: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var id: Int
     public var name: String?
     public var type: LibraryType?
@@ -401,7 +401,7 @@ public struct BookChapterItem: Decodable, Sendable, Equatable {
     public var children: [BookChapterItem]?
 }
 
-public struct SearchHit: Decodable, Identifiable, Sendable, Equatable {
+public struct SearchHit: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var seriesId: Int
     public var name: String?
     public var localizedName: String?

@@ -26,11 +26,6 @@ struct SettingsView: View {
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
-                                Spacer(minLength: 8)
-                                if account.id == model.session?.id {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.tint)
-                                }
                             }
                         }
                     }
@@ -113,10 +108,6 @@ private struct SourceDetailView: View {
         model.accounts.first(where: { $0.id == accountId }) ?? (model.session?.id == accountId ? model.session : nil)
     }
 
-    private var isActive: Bool {
-        accountId == model.session?.id
-    }
-
     private var hasEdits: Bool {
         guard let account else { return false }
         return server.trimmingCharacters(in: .whitespacesAndNewlines) != account.serverURL
@@ -172,17 +163,6 @@ private struct SourceDetailView: View {
                         }
                     }
                     .disabled(!canSave)
-
-                    if isActive {
-                        LabeledContent("Preferred", value: "Default for new actions")
-                    } else {
-                        Button("Make Preferred Source") {
-                            Task { await model.switchAccount(id: account.id) }
-                        }
-                        .disabled(hasEdits)
-                    }
-                } footer: {
-                    Text("Shelf shows libraries and on-deck items from every signed-in source at once. Preferred only picks the default when an action doesn’t specify a source.")
                 }
 
                 Section {

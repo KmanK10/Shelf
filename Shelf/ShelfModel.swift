@@ -101,7 +101,7 @@ struct AudiobookLaunch: Identifiable, Equatable {
 @Observable
 final class ShelfModel {
     private(set) var accounts: [StoredSession] = []
-    /// Preferred account for settings defaults and fallbacks when a call omits accountId.
+    /// Fallback account used when a call omits accountId (e.g. older downloads).
     private(set) var session: StoredSession?
     var isRestoring = true
     var sourcedLibraries: [SourcedLibrary] = []
@@ -330,18 +330,6 @@ final class ShelfModel {
                 existingId: existing.id
             )
         }
-        await refreshHome()
-    }
-
-    func switchAccount(id: String) async {
-        guard let next = accounts.first(where: { $0.id == id }) else { return }
-        do {
-            try KeychainStore.setActiveAccountId(id)
-        } catch {
-            homeError = error.localizedDescription
-            return
-        }
-        applySession(next)
         await refreshHome()
     }
 

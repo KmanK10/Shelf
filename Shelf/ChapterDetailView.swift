@@ -10,7 +10,7 @@ struct ChapterDetailView: View {
     @State private var metadata: SeriesMetadata?
     @State private var errorMessage: String?
     @State private var isWorking = false
-    @State private var shareFile: SharedFile?
+    @State private var statusMessage: String?
 
     init(series: Series, chapter: Chapter) {
         self.series = series
@@ -102,8 +102,11 @@ struct ChapterDetailView: View {
                     Button {
                         Task { await download() }
                     } label: {
-                        Label("Download", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
+                        Label(
+                            model.isDownloaded(chapterId: detail.id) ? "Download Again" : "Download",
+                            systemImage: "square.and.arrow.down"
+                        )
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -151,8 +154,13 @@ struct ChapterDetailView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
-        .sheet(item: $shareFile) { file in
-            ShareSheet(url: file.url)
+        .alert("Downloads", isPresented: Binding(
+            get: { statusMessage != nil },
+            set: { if !$0 { statusMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(statusMessage ?? "")
         }
         .task {
             await load()
@@ -220,8 +228,8 @@ struct ChapterDetailView: View {
         isWorking = true
         defer { isWorking = false }
         do {
-            let url = try await model.downloadChapterFile(detail)
-            shareFile = SharedFile(url: url)
+            let item = try await model.downloadChapter(detail, series: series)
+            statusMessage = "Saved “\(item.title)” to Downloads."
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

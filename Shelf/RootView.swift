@@ -34,6 +34,8 @@ struct MainTabView: View {
                 .tabItem { Label("Library", systemImage: "books.vertical") }
             SearchView()
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            DownloadsView()
+                .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }

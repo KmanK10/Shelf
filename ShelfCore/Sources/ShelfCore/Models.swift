@@ -117,6 +117,28 @@ public struct Series: Decodable, Identifiable, Sendable, Equatable {
     public var libraryId: Int?
     public var libraryName: String?
 
+    public init(
+        id: Int,
+        name: String? = nil,
+        originalName: String? = nil,
+        localizedName: String? = nil,
+        pages: Int? = nil,
+        pagesRead: Int? = nil,
+        format: MangaFormat? = nil,
+        libraryId: Int? = nil,
+        libraryName: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.originalName = originalName
+        self.localizedName = localizedName
+        self.pages = pages
+        self.pagesRead = pagesRead
+        self.format = format
+        self.libraryId = libraryId
+        self.libraryName = libraryName
+    }
+
     public var displayName: String {
         for candidate in [localizedName, name, originalName] {
             let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

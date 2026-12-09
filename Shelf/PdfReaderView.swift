@@ -92,7 +92,7 @@ struct PdfReaderView: View {
 
     private func load() async {
         do {
-            let data = try await model.pdfData(chapterId: launch.chapterId)
+            let data = try await model.pdfData(chapterId: launch.chapterId, localFileURL: launch.localFileURL)
             guard let document = PDFDocument(data: data), document.pageCount > 0 else {
                 errorMessage = "Kavita did not return a readable PDF."
                 isLoading = false
@@ -267,24 +267,30 @@ final class FittingPDFView: PDFView {
     }
 
     func applyFit() {
-        guard let page = currentPage, bounds.width > 1, bounds.height > 1 else { return }
-        let pageRect = page.bounds(for: displayBox)
-        guard pageRect.width > 0, pageRect.height > 0 else { return }
-        let widthScale = bounds.width / pageRect.width
-        let heightScale = bounds.height / pageRect.height
-        let scale: CGFloat
-        switch fit {
-        case .page: scale = min(widthScale, heightScale)
-        case .width: scale = widthScale
-        case .height: scale = heightScale
-        }
+        guard currentPage != nil, bounds.width > 1, bounds.height > 1 else { return }
         applyingFit = true
         autoScales = false
-        let pageScale = min(widthScale, heightScale)
+        // Lower the floor first so an old pinched scale cannot clamp the new fit.
+        minScaleFactor = 0.01
+        maxScaleFactor = 10
+        let pageScale = scaleFactorForSizeToFit
+        let page = currentPage!
+        let pageRect = page.bounds(for: displayBox)
+        let widthScale = pageRect.width > 0 ? bounds.width / pageRect.width : pageScale
+        let heightScale = pageRect.height > 0 ? bounds.height / pageRect.height : pageScale
+        let scale: CGFloat
+        switch fit {
+        case .page:
+            // Same result as the first open: PDFKit’s size-to-fit (whole page visible).
+            scale = pageScale > 0 ? pageScale : min(widthScale, heightScale)
+        case .width:
+            scale = widthScale
+        case .height:
+            scale = heightScale
+        }
         maxScaleFactor = max(scale * 5, pageScale * 5, 5)
-        minScaleFactor = min(minScaleFactor, pageScale, scale, 0.1)
         scaleFactor = scale
-        minScaleFactor = min(pageScale, scale)
+        minScaleFactor = min(scale, pageScale > 0 ? pageScale : scale)
         applyingFit = false
     }
 }

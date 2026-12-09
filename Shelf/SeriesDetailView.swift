@@ -9,7 +9,7 @@ struct SeriesDetailView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var isWorking = false
-    @State private var shareFile: SharedFile?
+    @State private var statusMessage: String?
 
     private var volumeGroups: [Volume] {
         volumes.filter { !($0.chapters ?? []).isEmpty }
@@ -48,7 +48,10 @@ struct SeriesDetailView: View {
                                     }
                                 }
                             }
-                            ChapterMenu(chapter: chapter) { fromStart in
+                            ChapterMenu(
+                                chapter: chapter,
+                                isDownloaded: model.isDownloaded(chapterId: chapter.id)
+                            ) { fromStart in
                                 model.open(chapter: chapter, series: series, fromStart: fromStart)
                             } onMarkRead: {
                                 Task { await mark(chapter, read: true) }
@@ -75,23 +78,35 @@ struct SeriesDetailView: View {
         }
         .refreshable { await load() }
         .task { await load() }
-        .sheet(item: $shareFile) { file in
-            ShareSheet(url: file.url)
+        .alert("Downloads", isPresented: Binding(
+            get: { statusMessage != nil },
+            set: { if !$0 { statusMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(statusMessage ?? "")
         }
     }
 
     private func statusText(_ chapter: Chapter) -> String {
-        if chapter.isFinished { return "Read" }
-        if chapter.canResume {
+        var parts: [String] = []
+        if model.isDownloaded(chapterId: chapter.id) {
+            parts.append("Downloaded")
+        }
+        if chapter.isFinished {
+            parts.append("Read")
+        } else if chapter.canResume {
             if chapter.pageCount > 0 {
-                return "In progress · \(chapter.pagesReadCount)/\(chapter.pageCount)"
+                parts.append("In progress · \(chapter.pagesReadCount)/\(chapter.pageCount)")
+            } else {
+                parts.append("In progress")
             }
-            return "In progress"
+        } else if chapter.pageCount > 0 {
+            parts.append("\(chapter.pageCount) pages")
+        } else {
+            parts.append("Unread")
         }
-        if chapter.pageCount > 0 {
-            return "\(chapter.pageCount) pages"
-        }
-        return "Unread"
+        return parts.joined(separator: " · ")
     }
 
     private func load() async {
@@ -124,16 +139,17 @@ struct SeriesDetailView: View {
         isWorking = true
         defer { isWorking = false }
         do {
-            let url = try await model.downloadChapterFile(chapter)
-            shareFile = SharedFile(url: url)
+            let item = try await model.downloadChapter(chapter, series: series)
+            statusMessage = "Saved “\(item.title)” to Downloads."
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 }
 
-private struct ChapterMenu: View {
+struct ChapterMenu: View {
     var chapter: Chapter
+    var isDownloaded: Bool
     var onRead: (Bool) -> Void
     var onMarkRead: () -> Void
     var onMarkUnread: () -> Void
@@ -151,7 +167,7 @@ private struct ChapterMenu: View {
             if chapter.pagesReadCount > 0 {
                 Button("Mark as Unread", action: onMarkUnread)
             }
-            Button("Download", action: onDownload)
+            Button(isDownloaded ? "Download Again" : "Download", action: onDownload)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))

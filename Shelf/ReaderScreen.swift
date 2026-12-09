@@ -86,13 +86,15 @@ struct ReaderScreen: View {
             } else if current.beginAtStart {
                 startPage = 0
                 scrollAnchor = nil
-                await model.savePosition(
-                    for: ready,
-                    pageIndex: 0,
-                    pageCount: ready.pageCount,
-                    bookScrollId: nil,
-                    keepScroll: false
-                )
+                if model.isOnline {
+                    await model.savePosition(
+                        for: ready,
+                        pageIndex: 0,
+                        pageCount: ready.pageCount,
+                        bookScrollId: nil,
+                        keepScroll: false
+                    )
+                }
             } else {
                 let position = await model.resumePosition(for: ready)
                 startPage = min(max(0, position.pageIndex), count - 1)

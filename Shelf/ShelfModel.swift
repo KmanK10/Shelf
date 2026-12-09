@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import UIKit
 import ShelfCore
 
@@ -34,6 +35,12 @@ struct ReaderLaunch: Identifiable, Equatable {
     var pageCount: Int
     var beginAtStart = false
     var forcedPage: Int?
+    /// Local PDF or archive file when reading a download offline.
+    var localFileURL: URL? = nil
+    /// Extracted comic page files for offline archive reading.
+    var localPageURLs: [URL]? = nil
+
+    var isLocal: Bool { localFileURL != nil || localPageURLs != nil }
 
     func replacing(chapter: Chapter, seriesTitle: String) -> ReaderLaunch {
         let format = chapter.resolvedFormat == .unknown ? self.format : chapter.resolvedFormat
@@ -65,6 +72,9 @@ final class ShelfModel {
     var readerSyncError: String?
     var prefilledServer = ""
     var prefilledUsername = ""
+    private(set) var downloads: [DownloadItem] = []
+    var downloadMessage: String?
+    private(set) var isOnline = true
 
     var readingDirection: ReadingDirection {
         didSet {
@@ -85,6 +95,8 @@ final class ShelfModel {
     @ObservationIgnored private let trustDelegate = TrustDelegate()
     @ObservationIgnored private let urlSession: URLSession
     @ObservationIgnored private let images = NSCache<NSURL, UIImage>()
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let pathQueue = DispatchQueue(label: "com.kiefermenard.shelf.network")
 
     init() {
         let storedDirection = UserDefaults.standard.string(forKey: ShelfDefaults.direction) ?? ""
@@ -94,9 +106,25 @@ final class ShelfModel {
         trustDelegate.allowUntrusted = allowUntrusted
 
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 60
-        configuration.waitsForConnectivity = true
+        configuration.timeoutIntervalForRequest = 30
+        configuration.waitsForConnectivity = false
         urlSession = URLSession(configuration: configuration, delegate: trustDelegate, delegateQueue: nil)
+        downloads = DownloadStore.loadAll()
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self else { return }
+                let online = path.status == .satisfied
+                let wasOnline = self.isOnline
+                self.isOnline = online
+                if !online {
+                    self.homeError = "You’re offline. Open Downloads to read saved chapters."
+                } else if !wasOnline {
+                    self.homeError = nil
+                    await self.refreshHome()
+                }
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
 
         do {
             session = try KeychainStore.load()
@@ -116,6 +144,11 @@ final class ShelfModel {
         didRestore = true
         defer { isRestoring = false }
         guard session != nil else { return }
+        downloads = DownloadStore.loadAll()
+        guard isOnline else {
+            homeError = "You’re offline. Open Downloads to read saved chapters."
+            return
+        }
         do {
             _ = try await withClient { try await $0.libraries() }
             await refreshHome()
@@ -127,7 +160,7 @@ final class ShelfModel {
             prefilledUsername = username
             loginMessage = "Sign in again to continue."
         } catch {
-            homeError = error.localizedDescription
+            homeError = offlineAwareMessage(for: error)
         }
     }
 
@@ -161,6 +194,12 @@ final class ShelfModel {
 
     func refreshHome() async {
         guard session != nil else { return }
+        downloads = DownloadStore.loadAll()
+        guard isOnline else {
+            homeError = "You’re offline. Open Downloads to read saved chapters."
+            isLoadingHome = false
+            return
+        }
         isLoadingHome = true
         defer { isLoadingHome = false }
         do {
@@ -168,7 +207,7 @@ final class ShelfModel {
             onDeck = try await withClient { try await $0.onDeck(libraryId: 0, page: 1, pageSize: 20) }.items
             homeError = nil
         } catch {
-            homeError = error.localizedDescription
+            homeError = offlineAwareMessage(for: error)
         }
     }
 
@@ -192,11 +231,15 @@ final class ShelfModel {
 
     func continueReading(_ series: Series) async {
         do {
-            let chapter = try await withClient { try await $0.continuePoint(seriesId: series.id) }
+            let chapter = try await chapterForContinue(seriesId: series.id)
             open(chapter: chapter, series: series)
         } catch {
             homeError = error.localizedDescription
         }
+    }
+
+    func chapterForContinue(seriesId: Int) async throws -> Chapter {
+        try await withClient { try await $0.continuePoint(seriesId: seriesId) }
     }
 
     func open(chapter: Chapter, series: Series, fromStart: Bool = false, forcedPage: Int? = nil) {
@@ -265,15 +308,110 @@ final class ShelfModel {
         try await withClient { try await $0.markChaptersUnread(seriesId: seriesId, chapterIds: [chapterId]) }
     }
 
-    func downloadChapterFile(_ chapter: Chapter) async throws -> URL {
+    @discardableResult
+    func downloadChapter(_ chapter: Chapter, series: Series) async throws -> DownloadItem {
         let file = try await withClient { try await $0.downloadChapter(chapterId: chapter.id) }
-        let cleaned = file.filename
-            .components(separatedBy: CharacterSet(charactersIn: "/:\\"))
-            .joined()
-        let filename = cleaned.isEmpty ? "chapter-\(chapter.id)" : cleaned
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try file.data.write(to: url, options: .atomic)
-        return url
+        let item = try DownloadStore.save(chapter: chapter, series: series, file: file)
+        downloads = DownloadStore.loadAll()
+        downloadMessage = "Saved “\(item.title)” to Downloads."
+        return item
+    }
+
+    func removeDownload(_ item: DownloadItem) throws {
+        try DownloadStore.remove(item)
+        downloads = DownloadStore.loadAll()
+    }
+
+    func isDownloaded(chapterId: Int) -> Bool {
+        downloads.contains { $0.chapterId == chapterId }
+    }
+
+    func openDownload(_ item: DownloadItem) {
+        do {
+            let launch = try makeLaunch(from: item)
+            activeReader = launch
+            readerSyncError = nil
+        } catch {
+            downloadMessage = error.localizedDescription
+        }
+    }
+
+    private func makeLaunch(from item: DownloadItem) throws -> ReaderLaunch {
+        let fileURL = DownloadStore.fileURL(for: item)
+        let kind = ReadingKind.kind(for: item.format)
+        let lower = item.filename.lowercased()
+        switch kind {
+        case .pdf:
+            return ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: .pdf,
+                koreaderHash: item.koreaderHash,
+                pageCount: max(item.pageCount, 1),
+                localFileURL: fileURL
+            )
+        case .images:
+            guard lower.hasSuffix(".zip") || lower.hasSuffix(".cbz") || isZipFile(fileURL) else {
+                throw KavitaError.transport("This comic download isn’t a ZIP/CBZ Shelf can open offline.")
+            }
+            let pages = try LocalArchive.extractImagePages(
+                from: fileURL,
+                into: DownloadStore.pagesDirectory(for: item.chapterId)
+            )
+            return ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: item.format,
+                koreaderHash: item.koreaderHash,
+                pageCount: pages.count,
+                localPageURLs: pages
+            )
+        case .epub:
+            if isOnline {
+                return ReaderLaunch(
+                    chapterId: item.chapterId,
+                    seriesId: item.seriesId,
+                    volumeId: item.volumeId,
+                    libraryId: item.libraryId,
+                    title: item.title,
+                    seriesTitle: item.seriesTitle,
+                    format: .epub,
+                    koreaderHash: item.koreaderHash,
+                    pageCount: max(item.pageCount, 1)
+                )
+            }
+            throw KavitaError.transport("EPUB downloads need a connection to Kavita’s book reader. PDFs and CBZ comics work offline.")
+        }
+    }
+
+    private func isZipFile(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let prefix = try? handle.read(upToCount: 4) ?? Data()
+        return prefix == Data([0x50, 0x4b, 0x03, 0x04])
+    }
+
+    private func offlineAwareMessage(for error: Error) -> String {
+        if !isOnline {
+            return "You’re offline. Open Downloads to read saved chapters."
+        }
+        let text = error.localizedDescription
+        if text.localizedCaseInsensitiveContains("offline")
+            || text.localizedCaseInsensitiveContains("network")
+            || text.localizedCaseInsensitiveContains("internet")
+            || text.localizedCaseInsensitiveContains("timed out")
+            || text.localizedCaseInsensitiveContains("could not connect") {
+            return "Can’t reach Kavita right now. Open Downloads for saved chapters."
+        }
+        return text
     }
 
     func open(hit: SearchHit) async throws {
@@ -283,6 +421,13 @@ final class ShelfModel {
     }
 
     func prepare(_ launch: ReaderLaunch) async throws -> ReaderLaunch {
+        if launch.isLocal {
+            var updated = launch
+            if let pages = launch.localPageURLs, !pages.isEmpty {
+                updated.pageCount = pages.count
+            }
+            return updated
+        }
         var updated = launch
         if ReadingKind.kind(for: launch.format) == .epub {
             let info = try await withClient { try await $0.bookInfo(chapterId: launch.chapterId) }
@@ -305,6 +450,9 @@ final class ShelfModel {
     }
 
     func resumePosition(for launch: ReaderLaunch) async -> DecodedKoreaderPosition {
+        if launch.isLocal || !isOnline {
+            return DecodedKoreaderPosition(pageIndex: 0)
+        }
         do {
             if let hash = launch.koreaderHash,
                let book = try await withClient({ try await $0.koreaderProgress(hash: hash) }),
@@ -320,6 +468,7 @@ final class ShelfModel {
     }
 
     func savePosition(for launch: ReaderLaunch, pageIndex: Int, pageCount: Int, bookScrollId: String?, keepScroll: Bool) async {
+        guard isOnline else { return }
         let stored = KoreaderProgress.storedPageIndex(currentIndex: pageIndex, pageCount: pageCount)
         let scroll = keepScroll ? bookScrollId : nil
         do {
@@ -370,7 +519,10 @@ final class ShelfModel {
         try await withClient { try await $0.bookChapters(chapterId: chapterId) }
     }
 
-    func pdfData(chapterId: Int) async throws -> Data {
+    func pdfData(chapterId: Int, localFileURL: URL? = nil) async throws -> Data {
+        if let localFileURL {
+            return try Data(contentsOf: localFileURL)
+        }
         try await withClient { client in
             let apiKey = await client.currentAPIKey
             guard let url = client.pdfURL(chapterId: chapterId, apiKey: apiKey) else {
@@ -380,7 +532,17 @@ final class ShelfModel {
         }
     }
 
-    func pageImage(chapterId: Int, page: Int) async -> UIImage? {
+    func pageImage(chapterId: Int, page: Int, localPageURLs: [URL]? = nil) async -> UIImage? {
+        if let localPageURLs {
+            guard page >= 0, page < localPageURLs.count else { return nil }
+            let url = localPageURLs[page]
+            if let cached = images.object(forKey: url as NSURL) {
+                return cached
+            }
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+            images.setObject(image, forKey: url as NSURL)
+            return image
+        }
         do {
             return try await withClient { client in
                 let apiKey = await client.currentAPIKey

@@ -18,21 +18,6 @@ enum PageFit: String, CaseIterable, Identifiable {
     }
 }
 
-struct SharedFile: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    var url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
 /// Top and bottom reader bars, plus Kavita bookmarks and the chapter list.
 struct ReaderFrame<Content: View>: View {
     var launch: ReaderLaunch

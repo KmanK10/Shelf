@@ -8,6 +8,7 @@ struct CoverImage: View {
         case chapter(Int)
     }
 
+    var accountId: String?
     var kind: Kind
     var volumeId: Int? = nil
     var fallbackSeriesId: Int? = nil
@@ -38,27 +39,27 @@ struct CoverImage: View {
 
     private var taskID: String {
         switch kind {
-        case .series(let id): return "series-\(id)"
-        case .library(let id): return "library-\(id)"
-        case .chapter(let id): return "chapter-\(id)-\(volumeId ?? 0)-\(fallbackSeriesId ?? 0)"
+        case .series(let id): return "\(accountId ?? "-"):series-\(id)"
+        case .library(let id): return "\(accountId ?? "-"):library-\(id)"
+        case .chapter(let id): return "\(accountId ?? "-"):chapter-\(id)-\(volumeId ?? 0)-\(fallbackSeriesId ?? 0)"
         }
     }
 
     private func load() async -> UIImage? {
         switch kind {
         case .series(let id):
-            return await model.coverImage(seriesId: id)
+            return await model.coverImage(accountId: accountId, seriesId: id)
         case .library(let id):
-            return await model.libraryImage(libraryId: id)
+            return await model.libraryImage(accountId: accountId, libraryId: id)
         case .chapter(let id):
-            if let image = await model.chapterImage(chapterId: id) {
+            if let image = await model.chapterImage(accountId: accountId, chapterId: id) {
                 return image
             }
-            if let volumeId, let image = await model.volumeImage(volumeId: volumeId) {
+            if let volumeId, let image = await model.volumeImage(accountId: accountId, volumeId: volumeId) {
                 return image
             }
             if let fallbackSeriesId {
-                return await model.coverImage(seriesId: fallbackSeriesId)
+                return await model.coverImage(accountId: accountId, seriesId: fallbackSeriesId)
             }
             return nil
         }

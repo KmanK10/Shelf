@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 private struct ChapterDestination: Hashable {
+    var accountId: String
     var series: Series
     var chapter: Chapter
 }
@@ -16,21 +17,19 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if !model.isOnline {
-                        Text(model.isAudiobookshelfSession
-                              ? "You’re offline. Audiobookshelf needs a network connection."
-                              : "You’re offline. Library updates need Kavita; open Downloads for saved chapters.")
+                        Text("You’re offline. Open Downloads for saved chapters; live library updates need the network.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
                     }
 
-                    if model.isAudiobookshelfSession {
-                        continueListeningSection
-                        absLibrariesSection
-                    } else {
+                    if !model.sourcedOnDeck.isEmpty || model.hasKavitaAccounts {
                         continueReadingSection
-                        librariesSection
                     }
+                    if !model.sourcedListening.isEmpty || model.hasAudiobookshelfAccounts {
+                        continueListeningSection
+                    }
+                    librariesSection
 
                     if let homeError = model.homeError {
                         Text(homeError)
@@ -43,7 +42,7 @@ struct HomeView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Shelf")
             .overlay {
-                if model.isLoadingHome && model.libraries.isEmpty && model.absLibraries.isEmpty {
+                if model.isLoadingHome && model.sourcedLibraries.isEmpty {
                     ProgressView()
                 }
             }
@@ -51,7 +50,7 @@ struct HomeView: View {
                 await model.refreshHome()
             }
             .navigationDestination(item: $chapterDestination) { route in
-                ChapterDetailView(series: route.series, chapter: route.chapter)
+                ChapterDetailView(accountId: route.accountId, series: route.series, chapter: route.chapter)
             }
             .alert("Couldn’t update", isPresented: Binding(
                 get: { actionError != nil },
@@ -71,26 +70,31 @@ struct HomeView: View {
                 .font(.title3.weight(.semibold))
                 .padding(.horizontal)
 
-            if model.continueListening.isEmpty && model.homeError == nil && !model.isLoadingHome {
+            if model.sourcedListening.isEmpty && model.homeError == nil && !model.isLoadingHome {
                 Text("Audiobooks you have started will show up here.")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
-                        ForEach(model.continueListening) { item in
+                        ForEach(model.sourcedListening) { entry in
                             Button {
-                                model.openAudiobook(item)
+                                model.openAudiobook(entry.item, accountId: entry.accountId)
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    AbsCoverImage(itemId: item.id)
+                                    AbsCoverImage(accountId: entry.accountId, itemId: entry.item.id)
                                         .frame(width: 112, height: 112)
                                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    Text(item.title)
+                                    Text(entry.item.title)
                                         .font(.caption)
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
                                         .frame(width: 112, alignment: .leading)
+                                    Text(entry.accountLabel)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 112, alignment: .leading)
+                                        .lineLimit(1)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -103,88 +107,46 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private var absLibrariesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Libraries")
-                .font(.title3.weight(.semibold))
-                .padding(.horizontal)
-
-            if model.absLibraries.isEmpty && !model.isLoadingHome {
-                Text(model.homeError == nil ? "No book libraries yet." : "Libraries could not be loaded.")
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(model.absLibraries) { library in
-                        NavigationLink {
-                            AudiobookLibraryView(library: library)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "headphones")
-                                    .frame(width: 44, height: 44)
-                                    .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
-                                Text(library.name)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal)
-                            .padding(.vertical, 10)
-                        }
-                        if library.id != model.absLibraries.last?.id {
-                            Divider().padding(.leading, 72)
-                        }
-                    }
-                }
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.horizontal)
-            }
-        }
-    }
-
-    @ViewBuilder
     private var continueReadingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Continue Reading")
                 .font(.title3.weight(.semibold))
                 .padding(.horizontal)
 
-            if model.onDeck.isEmpty && model.homeError == nil && !model.isLoadingHome {
+            if model.sourcedOnDeck.isEmpty && model.homeError == nil && !model.isLoadingHome {
                 Text("Series you have started will show up here.")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
-                        ForEach(model.onDeck) { series in
+                        ForEach(model.sourcedOnDeck) { entry in
                             OnDeckCard(
-                                series: series,
-                                progressFraction: model.continueProgressFraction(for: series)
+                                series: entry.series,
+                                accountLabel: entry.accountLabel,
+                                accountId: entry.accountId,
+                                progressFraction: model.continueProgressFraction(for: entry)
                             ) {
-                                Task { await model.continueReading(series) }
+                                Task { await model.continueReading(entry) }
                             } contextMenu: {
                                 Button("Go to Book") {
-                                    Task { await openContinueDetail(series) }
+                                    Task { await openContinueDetail(entry) }
                                 }
                                 Button("Resume") {
-                                    Task { await model.continueReading(series) }
+                                    Task { await model.continueReading(entry) }
                                 }
                                 Button("Start from Beginning") {
-                                    Task { await startFromBeginning(series) }
+                                    Task { await startFromBeginning(entry) }
                                 }
                                 Button("Mark as Read") {
-                                    Task { await markContinuePoint(series, read: true) }
+                                    Task { await markContinuePoint(entry, read: true) }
                                 }
                                 Button("Mark as Unread") {
-                                    Task { await markContinuePoint(series, read: false) }
+                                    Task { await markContinuePoint(entry, read: false) }
                                 }
-                                downloadMenuButton(for: series)
+                                downloadMenuButton(for: entry)
                             }
-                            .id(series.id)
+                            .id(entry.id)
                         }
                     }
                     .padding(.horizontal)
@@ -200,22 +162,37 @@ struct HomeView: View {
                 .font(.title3.weight(.semibold))
                 .padding(.horizontal)
 
-            if model.libraries.isEmpty && !model.isLoadingHome {
+            if model.sourcedLibraries.isEmpty && !model.isLoadingHome {
                 Text(model.homeError == nil ? "No libraries yet." : "Libraries could not be loaded.")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(model.libraries) { library in
+                    ForEach(model.sourcedLibraries) { library in
                         NavigationLink {
-                            SeriesListView(library: library)
+                            if library.kind == .kavita, let kavita = library.kavita {
+                                SeriesListView(accountId: library.accountId, library: kavita)
+                            } else if let abs = library.abs {
+                                AudiobookLibraryView(accountId: library.accountId, library: abs)
+                            }
                         } label: {
                             HStack(spacing: 12) {
-                                CoverImage(kind: .library(library.id), symbol: "books.vertical")
-                                    .frame(width: 44, height: 64)
-                                Text(library.displayName)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                if library.kind == .kavita, let kavita = library.kavita {
+                                    CoverImage(accountId: library.accountId, kind: .library(kavita.id), symbol: "books.vertical")
+                                        .frame(width: 44, height: 64)
+                                } else {
+                                    Image(systemName: "headphones")
+                                        .frame(width: 44, height: 44)
+                                        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(library.name)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(library.accountLabel)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.footnote.weight(.semibold))
@@ -224,7 +201,7 @@ struct HomeView: View {
                             .padding(.horizontal)
                             .padding(.vertical, 10)
                         }
-                        if library.id != model.libraries.last?.id {
+                        if library.id != model.sourcedLibraries.last?.id {
                             Divider().padding(.leading, 72)
                         }
                     }
@@ -237,47 +214,47 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func downloadMenuButton(for series: Series) -> some View {
-        if let item = model.downloads.first(where: { $0.seriesId == series.id }) {
+    private func downloadMenuButton(for entry: SourcedSeries) -> some View {
+        if let item = model.downloads.first(where: { $0.seriesId == entry.series.id }) {
             if model.isDownloading(chapterId: item.chapterId) {
                 Text("Downloading…")
             } else {
                 Button("Remove Download", role: .destructive) {
-                    Task { await downloadContinuePoint(series) }
+                    Task { await downloadContinuePoint(entry) }
                 }
             }
         } else {
             Button("Download") {
-                Task { await downloadContinuePoint(series) }
+                Task { await downloadContinuePoint(entry) }
             }
         }
     }
 
-    private func openContinueDetail(_ series: Series) async {
+    private func openContinueDetail(_ entry: SourcedSeries) async {
         do {
-            let chapter = try await model.chapterForContinue(seriesId: series.id)
-            chapterDestination = ChapterDestination(series: series, chapter: chapter)
+            let chapter = try await model.chapterForContinue(accountId: entry.accountId, seriesId: entry.series.id)
+            chapterDestination = ChapterDestination(accountId: entry.accountId, series: entry.series, chapter: chapter)
         } catch {
             actionError = error.localizedDescription
         }
     }
 
-    private func startFromBeginning(_ series: Series) async {
+    private func startFromBeginning(_ entry: SourcedSeries) async {
         do {
-            let chapter = try await model.chapterForContinue(seriesId: series.id)
-            model.open(chapter: chapter, series: series, fromStart: true)
+            let chapter = try await model.chapterForContinue(accountId: entry.accountId, seriesId: entry.series.id)
+            model.open(chapter: chapter, series: entry.series, accountId: entry.accountId, fromStart: true)
         } catch {
             actionError = error.localizedDescription
         }
     }
 
-    private func markContinuePoint(_ series: Series, read: Bool) async {
+    private func markContinuePoint(_ entry: SourcedSeries, read: Bool) async {
         do {
-            let chapter = try await model.chapterForContinue(seriesId: series.id)
+            let chapter = try await model.chapterForContinue(accountId: entry.accountId, seriesId: entry.series.id)
             if read {
-                try await model.markChapterRead(seriesId: series.id, chapterId: chapter.id)
+                try await model.markChapterRead(accountId: entry.accountId, seriesId: entry.series.id, chapterId: chapter.id)
             } else {
-                try await model.markChapterUnread(seriesId: series.id, chapterId: chapter.id)
+                try await model.markChapterUnread(accountId: entry.accountId, seriesId: entry.series.id, chapterId: chapter.id)
             }
             await model.refreshHome()
         } catch {
@@ -285,13 +262,13 @@ struct HomeView: View {
         }
     }
 
-    private func downloadContinuePoint(_ series: Series) async {
+    private func downloadContinuePoint(_ entry: SourcedSeries) async {
         do {
-            let chapter = try await model.chapterForContinue(seriesId: series.id)
+            let chapter = try await model.chapterForContinue(accountId: entry.accountId, seriesId: entry.series.id)
             if model.isDownloaded(chapterId: chapter.id) {
                 try model.removeDownload(chapterId: chapter.id)
             } else {
-                _ = try await model.downloadChapter(chapter, series: series)
+                _ = try await model.downloadChapter(chapter, series: entry.series, accountId: entry.accountId)
             }
         } catch {
             actionError = error.localizedDescription
@@ -301,6 +278,8 @@ struct HomeView: View {
 
 private struct OnDeckCard<Menu: View>: View {
     var series: Series
+    var accountLabel: String
+    var accountId: String
     var progressFraction: Double?
     var onTap: () -> Void
     @ViewBuilder var contextMenu: () -> Menu
@@ -308,7 +287,7 @@ private struct OnDeckCard<Menu: View>: View {
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 6) {
-                CoverImage(kind: .series(series.id))
+                CoverImage(accountId: accountId, kind: .series(series.id))
                     .frame(width: 112, height: 168)
                     .overlay(alignment: .bottom) {
                         if let progressFraction {
@@ -321,6 +300,11 @@ private struct OnDeckCard<Menu: View>: View {
                     .font(.caption)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
+                    .frame(width: 112, alignment: .leading)
+                Text(accountLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .frame(width: 112, alignment: .leading)
             }
         }

@@ -9,7 +9,7 @@ struct RootView: View {
             if model.isRestoring {
                 ProgressView("Opening Shelf")
                     .controlSize(.large)
-            } else if model.session == nil {
+            } else if model.accounts.isEmpty {
                 LoginView()
             } else {
                 MainTabView()
@@ -45,11 +45,11 @@ struct MainTabView: View {
             HomeView()
                 .tabItem {
                     Label(
-                        model.isAudiobookshelfSession ? "Listen" : "Library",
-                        systemImage: model.isAudiobookshelfSession ? "headphones" : "books.vertical"
+                        model.hasKavitaAccounts ? "Library" : "Listen",
+                        systemImage: model.hasKavitaAccounts ? "books.vertical" : "headphones"
                     )
                 }
-            if model.isKavitaSession {
+            if model.hasKavitaAccounts {
                 SearchView()
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
                 DownloadsView()

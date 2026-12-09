@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 private struct ChapterDestination: Hashable {
+    var accountId: String
     var series: Series
     var chapter: Chapter
 }
@@ -38,6 +39,7 @@ struct DownloadsView: View {
                         ForEach(model.downloads) { item in
                             HStack(spacing: 12) {
                                 CoverImage(
+                                    accountId: item.accountId,
                                     kind: .chapter(item.chapterId),
                                     volumeId: item.volumeId,
                                     fallbackSeriesId: item.seriesId
@@ -49,9 +51,15 @@ struct DownloadsView: View {
                                     Text(item.seriesTitle)
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(item.fileSize), countStyle: .file))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text(ByteCountFormatter.string(fromByteCount: Int64(item.fileSize), countStyle: .file))
+                                        if let label = item.accountLabel, !label.isEmpty {
+                                            Text("·")
+                                            Text(label)
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 0)
                                 Button("Read") {
@@ -64,6 +72,7 @@ struct DownloadsView: View {
                                 Button("Read") { model.openDownload(item) }
                                 Button("Go to Book") {
                                     chapterDestination = ChapterDestination(
+                                        accountId: item.accountId ?? model.session?.id ?? "",
                                         series: item.asSeries(),
                                         chapter: item.asChapter()
                                     )
@@ -98,7 +107,7 @@ struct DownloadsView: View {
                 Text(errorMessage ?? "")
             }
             .navigationDestination(item: $chapterDestination) { route in
-                ChapterDetailView(series: route.series, chapter: route.chapter)
+                ChapterDetailView(accountId: route.accountId, series: route.series, chapter: route.chapter)
             }
         }
     }

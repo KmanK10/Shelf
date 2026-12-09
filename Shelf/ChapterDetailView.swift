@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 struct ChapterDetailView: View {
+    var accountId: String
     var series: Series
     var chapter: Chapter
 
@@ -11,7 +12,8 @@ struct ChapterDetailView: View {
     @State private var errorMessage: String?
     @State private var isWorking = false
 
-    init(series: Series, chapter: Chapter) {
+    init(accountId: String, series: Series, chapter: Chapter) {
+        self.accountId = accountId
         self.series = series
         self.chapter = chapter
         _detail = State(initialValue: chapter)
@@ -22,6 +24,7 @@ struct ChapterDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .top, spacing: 16) {
                     CoverImage(
+                        accountId: accountId,
                         kind: .chapter(detail.id),
                         volumeId: detail.volumeId,
                         fallbackSeriesId: series.id
@@ -54,7 +57,7 @@ struct ChapterDetailView: View {
                 VStack(spacing: 10) {
                     if detail.canResume {
                         Button {
-                            model.open(chapter: detail, series: series, fromStart: false)
+                            model.open(chapter: detail, series: series, accountId: accountId, fromStart: false)
                         } label: {
                             Label("Resume", systemImage: "book")
                                 .frame(maxWidth: .infinity)
@@ -63,7 +66,7 @@ struct ChapterDetailView: View {
                         .controlSize(.large)
 
                         Button {
-                            model.open(chapter: detail, series: series, fromStart: true)
+                            model.open(chapter: detail, series: series, accountId: accountId, fromStart: true)
                         } label: {
                             Label("Start from Beginning", systemImage: "arrow.counterclockwise")
                                 .frame(maxWidth: .infinity)
@@ -71,7 +74,7 @@ struct ChapterDetailView: View {
                         .buttonStyle(.bordered)
                     } else {
                         Button {
-                            model.open(chapter: detail, series: series, fromStart: true)
+                            model.open(chapter: detail, series: series, accountId: accountId, fromStart: true)
                         } label: {
                             Label("Start from Beginning", systemImage: "book")
                                 .frame(maxWidth: .infinity)
@@ -213,8 +216,8 @@ struct ChapterDetailView: View {
     }
 
     private func load() async {
-        async let chapterTask = try? model.chapter(id: chapter.id)
-        async let metadataTask = try? model.seriesMetadata(seriesId: series.id)
+        async let chapterTask = try? model.chapter(accountId: accountId, id: chapter.id)
+        async let metadataTask = try? model.seriesMetadata(accountId: accountId, seriesId: series.id)
         if let fresh = await chapterTask {
             detail = fresh
         }
@@ -226,11 +229,11 @@ struct ChapterDetailView: View {
         defer { isWorking = false }
         do {
             if read {
-                try await model.markChapterRead(seriesId: series.id, chapterId: detail.id)
+                try await model.markChapterRead(accountId: accountId, seriesId: series.id, chapterId: detail.id)
             } else {
-                try await model.markChapterUnread(seriesId: series.id, chapterId: detail.id)
+                try await model.markChapterUnread(accountId: accountId, seriesId: series.id, chapterId: detail.id)
             }
-            if let fresh = try? await model.chapter(id: detail.id) {
+            if let fresh = try? await model.chapter(accountId: accountId, id: detail.id) {
                 detail = fresh
             }
             errorMessage = nil
@@ -241,7 +244,7 @@ struct ChapterDetailView: View {
 
     private func download() async {
         do {
-            _ = try await model.downloadChapter(detail, series: series)
+            _ = try await model.downloadChapter(detail, series: series, accountId: accountId)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

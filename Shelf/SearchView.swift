@@ -4,7 +4,7 @@ import ShelfCore
 struct SearchView: View {
     @Environment(ShelfModel.self) private var model
     @State private var query = ""
-    @State private var hits: [SearchHit] = []
+    @State private var hits: [SourcedSearchHit] = []
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
@@ -13,7 +13,7 @@ struct SearchView: View {
         NavigationStack {
             Group {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView("Search Kavita", systemImage: "magnifyingglass", description: Text("Find a series by name."))
+                    ContentUnavailableView("Search", systemImage: "magnifyingglass", description: Text("Find a series across your Kavita sources."))
                 } else if let errorMessage, hits.isEmpty {
                     ContentUnavailableView("Search failed", systemImage: "magnifyingglass", description: Text(errorMessage))
                 } else if hits.isEmpty && !isSearching {
@@ -30,15 +30,23 @@ struct SearchView: View {
                             }
                         } label: {
                             HStack(spacing: 12) {
-                                CoverImage(kind: .series(hit.seriesId))
+                                CoverImage(accountId: hit.accountId, kind: .series(hit.hit.seriesId))
                                     .frame(width: 44, height: 66)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(hit.displayName)
+                                    Text(hit.hit.displayName)
                                         .foregroundStyle(.primary)
-                                    if let library = hit.libraryName, !library.isEmpty {
-                                        Text(library)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text(hit.accountLabel)
+                                            .font(.caption)
+                                            .foregroundStyle(.tertiary)
+                                        if let library = hit.hit.libraryName, !library.isEmpty {
+                                            Text("·")
+                                                .font(.caption)
+                                                .foregroundStyle(.tertiary)
+                                            Text(library)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
                             }
@@ -65,7 +73,7 @@ struct SearchView: View {
             .searchable(text: $query, prompt: "Series")
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !model.isOnline {
-                    Text("You’re offline. Search needs Kavita; open Downloads for saved chapters.")
+                    Text("You’re offline. Search needs your Kavita sources; open Downloads for saved chapters.")
                         .font(.footnote)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)

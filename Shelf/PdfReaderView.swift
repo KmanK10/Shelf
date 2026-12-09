@@ -81,6 +81,7 @@ struct PdfReaderView: View {
 
     private func openChapter(_ chapter: Chapter, page: Int?) {
         onAdvance(model.makeLaunch(
+            accountId: launch.accountId,
             chapter: chapter,
             seriesId: launch.seriesId,
             libraryId: launch.libraryId,
@@ -92,7 +93,7 @@ struct PdfReaderView: View {
 
     private func load() async {
         do {
-            let data = try await model.pdfData(chapterId: launch.chapterId, localFileURL: launch.localFileURL)
+            let data = try await model.pdfData(accountId: launch.accountId, chapterId: launch.chapterId, localFileURL: launch.localFileURL)
             guard let document = PDFDocument(data: data), document.pageCount > 0 else {
                 errorMessage = "Kavita did not return a readable PDF."
                 isLoading = false

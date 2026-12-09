@@ -14,7 +14,7 @@ struct AudiobookPlayerView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 24) {
-                AbsCoverImage(itemId: launch.id)
+                AbsCoverImage(accountId: launch.accountId, itemId: launch.id)
                     .frame(width: 240, height: 240)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .shadow(radius: 8, y: 4)
@@ -100,11 +100,12 @@ struct AudiobookPlayerView: View {
 
     private func start() async {
         do {
-            let (session, urls) = try await model.startAbsPlayback(itemId: launch.id)
+            let (session, urls) = try await model.startAbsPlayback(accountId: launch.accountId, itemId: launch.id)
             player.sessionIdToClose = session.id
             player.onProgress = { current, duration, listened in
                 Task {
                     await model.syncAbsProgress(
+                        accountId: launch.accountId,
                         itemId: launch.id,
                         sessionId: session.id,
                         currentTime: current,
@@ -130,7 +131,7 @@ struct AudiobookPlayerView: View {
         let sessionId = player.sessionIdToClose
         player.stop()
         if let sessionId {
-            Task { await model.closeAbsSession(sessionId) }
+            Task { await model.closeAbsSession(accountId: launch.accountId, sessionId: sessionId) }
         }
         model.activeAudiobook = nil
         dismiss()

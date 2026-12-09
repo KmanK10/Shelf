@@ -21,6 +21,9 @@ struct DownloadItem: Codable, Identifiable, Equatable {
     var bookScrollId: String?
     /// True when local progress should be pushed to Kavita once online.
     var needsSync: Bool
+    /// Source account that produced this download (nil for older manifests).
+    var accountId: String? = nil
+    var accountLabel: String? = nil
 
     var format: MangaFormat {
         MangaFormat(apiValue: formatRaw)
@@ -50,7 +53,7 @@ struct DownloadItem: Codable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case chapterId, seriesId, volumeId, libraryId, title, seriesTitle
         case formatRaw, pageCount, koreaderHash, filename, downloadedAt, fileSize
-        case pageIndex, bookScrollId, needsSync
+        case pageIndex, bookScrollId, needsSync, accountId, accountLabel
     }
 
     init(
@@ -68,7 +71,9 @@ struct DownloadItem: Codable, Identifiable, Equatable {
         fileSize: Int,
         pageIndex: Int = 0,
         bookScrollId: String? = nil,
-        needsSync: Bool = false
+        needsSync: Bool = false,
+        accountId: String? = nil,
+        accountLabel: String? = nil
     ) {
         self.chapterId = chapterId
         self.seriesId = seriesId
@@ -85,6 +90,8 @@ struct DownloadItem: Codable, Identifiable, Equatable {
         self.pageIndex = pageIndex
         self.bookScrollId = bookScrollId
         self.needsSync = needsSync
+        self.accountId = accountId
+        self.accountLabel = accountLabel
     }
 
     init(from decoder: Decoder) throws {
@@ -104,6 +111,8 @@ struct DownloadItem: Codable, Identifiable, Equatable {
         pageIndex = try container.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
         bookScrollId = try container.decodeIfPresent(String.self, forKey: .bookScrollId)
         needsSync = try container.decodeIfPresent(Bool.self, forKey: .needsSync) ?? false
+        accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
+        accountLabel = try container.decodeIfPresent(String.self, forKey: .accountLabel)
     }
 }
 
@@ -146,7 +155,9 @@ enum DownloadStore {
         series: Series,
         file: DownloadedFile,
         pageIndex: Int,
-        bookScrollId: String?
+        bookScrollId: String?,
+        accountId: String? = nil,
+        accountLabel: String? = nil
     ) throws -> DownloadItem {
         let cleaned = file.filename
             .components(separatedBy: CharacterSet(charactersIn: "/:\\"))
@@ -170,7 +181,9 @@ enum DownloadStore {
             fileSize: file.data.count,
             pageIndex: clampedPage,
             bookScrollId: bookScrollId,
-            needsSync: false
+            needsSync: false,
+            accountId: accountId,
+            accountLabel: accountLabel
         )
         let destination = fileURL(for: item)
         if FileManager.default.fileExists(atPath: destination.path) {

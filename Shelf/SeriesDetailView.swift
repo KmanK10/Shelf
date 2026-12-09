@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 struct SeriesDetailView: View {
+    var accountId: String
     var series: Series
 
     @Environment(ShelfModel.self) private var model
@@ -33,10 +34,11 @@ struct SeriesDetailView: View {
             ForEach(chapters, id: \.chapter.id) { item in
                 HStack(spacing: 12) {
                     NavigationLink {
-                        ChapterDetailView(series: series, chapter: item.chapter)
+                        ChapterDetailView(accountId: accountId, series: series, chapter: item.chapter)
                     } label: {
                         HStack(spacing: 12) {
                             CoverImage(
+                                accountId: accountId,
                                 kind: .chapter(item.chapter.id),
                                 volumeId: item.chapter.volumeId,
                                 fallbackSeriesId: series.id
@@ -63,7 +65,7 @@ struct SeriesDetailView: View {
                         isDownloaded: model.isDownloaded(chapterId: item.chapter.id),
                         isDownloading: model.isDownloading(chapterId: item.chapter.id)
                     ) { fromStart in
-                        model.open(chapter: item.chapter, series: series, fromStart: fromStart)
+                        model.open(chapter: item.chapter, series: series, accountId: accountId, fromStart: fromStart)
                     } onMarkRead: {
                         Task { await mark(item.chapter, read: true) }
                     } onMarkUnread: {
@@ -112,7 +114,7 @@ struct SeriesDetailView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            volumes = try await model.volumes(seriesId: series.id)
+            volumes = try await model.volumes(accountId: accountId, seriesId: series.id)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -124,9 +126,9 @@ struct SeriesDetailView: View {
         defer { isWorking = false }
         do {
             if read {
-                try await model.markChapterRead(seriesId: series.id, chapterId: chapter.id)
+                try await model.markChapterRead(accountId: accountId, seriesId: series.id, chapterId: chapter.id)
             } else {
-                try await model.markChapterUnread(seriesId: series.id, chapterId: chapter.id)
+                try await model.markChapterUnread(accountId: accountId, seriesId: series.id, chapterId: chapter.id)
             }
             await load()
         } catch {
@@ -136,7 +138,7 @@ struct SeriesDetailView: View {
 
     private func download(_ chapter: Chapter) async {
         do {
-            _ = try await model.downloadChapter(chapter, series: series)
+            _ = try await model.downloadChapter(chapter, series: series, accountId: accountId)
         } catch {
             errorMessage = error.localizedDescription
         }

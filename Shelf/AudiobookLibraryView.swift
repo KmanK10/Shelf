@@ -3,6 +3,7 @@ import UIKit
 import ShelfCore
 
 struct AudiobookLibraryView: View {
+    var accountId: String
     var library: AbsLibrary
 
     @Environment(ShelfModel.self) private var model
@@ -16,10 +17,10 @@ struct AudiobookLibraryView: View {
         List {
             ForEach(items) { item in
                 Button {
-                    model.openAudiobook(item)
+                    model.openAudiobook(item, accountId: accountId)
                 } label: {
                     HStack(spacing: 12) {
-                        AbsCoverImage(itemId: item.id)
+                        AbsCoverImage(accountId: accountId, itemId: item.id)
                             .frame(width: 52, height: 52)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 4) {
@@ -77,7 +78,7 @@ struct AudiobookLibraryView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let response = try await model.absItems(libraryId: library.id, page: page)
+            let response = try await model.absItems(accountId: accountId, libraryId: library.id, page: page)
             items.append(contentsOf: response.results)
             total = response.total ?? items.count
             page += 1
@@ -88,6 +89,7 @@ struct AudiobookLibraryView: View {
 }
 
 struct AbsCoverImage: View {
+    var accountId: String
     var itemId: String
     @Environment(ShelfModel.self) private var model
     @State private var image: UIImage?
@@ -105,12 +107,12 @@ struct AbsCoverImage: View {
             }
         }
         .clipped()
-        .task(id: itemId) {
+        .task(id: "\(accountId):\(itemId)") {
             await load()
         }
     }
 
     private func load() async {
-        image = await model.absCoverImage(itemId: itemId)
+        image = await model.absCoverImage(accountId: accountId, itemId: itemId)
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 struct SeriesListView: View {
+    var accountId: String
     var library: Library
 
     @Environment(ShelfModel.self) private var model
@@ -24,9 +25,9 @@ struct SeriesListView: View {
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(series) { item in
                         NavigationLink {
-                            SeriesDetailView(series: item)
+                            SeriesDetailView(accountId: accountId, series: item)
                         } label: {
-                            SeriesCard(series: item)
+                            SeriesCard(accountId: accountId, series: item)
                         }
                         .buttonStyle(.plain)
                     }
@@ -58,7 +59,7 @@ struct SeriesListView: View {
         defer { isLoading = false }
         let nextPage = reset ? 1 : page + 1
         do {
-            let result = try await model.seriesPage(libraryId: library.id, page: nextPage, pageSize: pageSize)
+            let result = try await model.seriesPage(accountId: accountId, libraryId: library.id, page: nextPage, pageSize: pageSize)
             if reset {
                 series = result.items
             } else {
@@ -75,11 +76,12 @@ struct SeriesListView: View {
 }
 
 private struct SeriesCard: View {
+    var accountId: String
     var series: Series
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CoverImage(kind: .series(series.id))
+            CoverImage(accountId: accountId, kind: .series(series.id))
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
             Text(series.displayName)
                 .font(.subheadline.weight(.medium))

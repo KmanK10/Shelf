@@ -174,13 +174,15 @@ private struct SourceDetailView: View {
                     .disabled(!canSave)
 
                     if isActive {
-                        LabeledContent("Status", value: "Active")
+                        LabeledContent("Preferred", value: "Default for new actions")
                     } else {
-                        Button("Use This Source") {
+                        Button("Make Preferred Source") {
                             Task { await model.switchAccount(id: account.id) }
                         }
                         .disabled(hasEdits)
                     }
+                } footer: {
+                    Text("Shelf shows libraries and on-deck items from every signed-in source at once. Preferred only picks the default when an action doesn’t specify a source.")
                 }
 
                 Section {

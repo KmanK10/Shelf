@@ -50,6 +50,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
 struct ReaderLaunch: Identifiable, Equatable {
     var id = UUID()
+    var accountId: String?
     var chapterId: Int
     var seriesId: Int
     var volumeId: Int
@@ -75,6 +76,7 @@ struct ReaderLaunch: Identifiable, Equatable {
     func replacing(chapter: Chapter, seriesTitle: String) -> ReaderLaunch {
         let format = chapter.resolvedFormat == .unknown ? self.format : chapter.resolvedFormat
         return ReaderLaunch(
+            accountId: accountId,
             chapterId: chapter.id,
             seriesId: seriesId,
             volumeId: chapter.volumeId ?? volumeId,
@@ -90,6 +92,7 @@ struct ReaderLaunch: Identifiable, Equatable {
 
 struct AudiobookLaunch: Identifiable, Equatable {
     var id: String
+    var accountId: String
     var title: String
     var author: String
 }
@@ -98,12 +101,12 @@ struct AudiobookLaunch: Identifiable, Equatable {
 @Observable
 final class ShelfModel {
     private(set) var accounts: [StoredSession] = []
+    /// Preferred account for settings defaults and fallbacks when a call omits accountId.
     private(set) var session: StoredSession?
     var isRestoring = true
-    var libraries: [Library] = []
-    var onDeck: [Series] = []
-    var absLibraries: [AbsLibrary] = []
-    var continueListening: [AbsLibraryItem] = []
+    var sourcedLibraries: [SourcedLibrary] = []
+    var sourcedOnDeck: [SourcedSeries] = []
+    var sourcedListening: [SourcedListeningItem] = []
     var homeError: String?
     var loginMessage: String?
     var isLoadingHome = false
@@ -117,8 +120,11 @@ final class ShelfModel {
     private(set) var downloadingChapterIds: Set<Int> = []
     private(set) var isOnline = true
 
-    var isKavitaSession: Bool { session?.kind != .audiobookshelf }
-    var isAudiobookshelfSession: Bool { session?.kind == .audiobookshelf }
+    var hasKavitaAccounts: Bool { accounts.contains { $0.kind == .kavita } }
+    var hasAudiobookshelfAccounts: Bool { accounts.contains { $0.kind == .audiobookshelf } }
+    /// Kept for Settings reading-direction section.
+    var isKavitaSession: Bool { hasKavitaAccounts }
+    var isAudiobookshelfSession: Bool { hasAudiobookshelfAccounts && !hasKavitaAccounts }
 
     var readingDirection: ReadingDirection {
         didSet {
@@ -140,8 +146,8 @@ final class ShelfModel {
         }
     }
 
-    @ObservationIgnored private var client: KavitaClient?
-    @ObservationIgnored private var absClient: AudiobookshelfClient?
+    @ObservationIgnored private var kavitaClients: [String: KavitaClient] = [:]
+    @ObservationIgnored private var absClients: [String: AudiobookshelfClient] = [:]
     @ObservationIgnored private var didRestore = false
     @ObservationIgnored private var authRefresh: Task<Void, Error>?
     @ObservationIgnored private let trustDelegate = TrustDelegate()
@@ -201,8 +207,8 @@ final class ShelfModel {
             prefilledServer = session.serverURL
             prefilledUsername = session.username
             prefilledSource = session.kind
-            bindClients(for: session)
         }
+        rebuildClients()
     }
 
     func restoreIfNeeded() async {
@@ -215,25 +221,10 @@ final class ShelfModel {
             homeError = "You’re offline. Open Downloads to read saved chapters."
             return
         }
-        do {
-            if session.kind == .audiobookshelf {
-                _ = try await withAbsClient { try await $0.authorize() }
-            } else {
-                await syncDownloadProgressToServer()
-                _ = try await withClient { try await $0.libraries() }
-            }
-            await refreshHome()
-        } catch KavitaError.unauthorized {
-            let server = session.serverURL
-            let username = session.username
-            let kind = session.kind
-            removeActiveAccountPreservingOthers()
-            prefilledServer = server
-            prefilledUsername = username
-            prefilledSource = kind
+        await syncDownloadProgressToServer()
+        await refreshHome()
+        if accounts.isEmpty {
             loginMessage = "Sign in again to continue."
-        } catch {
-            homeError = offlineAwareMessage(for: error)
         }
     }
 
@@ -355,7 +346,7 @@ final class ShelfModel {
     }
 
     func refreshHome() async {
-        guard session != nil else { return }
+        guard !accounts.isEmpty else { return }
         downloads = DownloadStore.loadAll()
         guard isOnline else {
             homeError = "You’re offline. Open Downloads to read saved chapters."
@@ -364,47 +355,59 @@ final class ShelfModel {
         }
         isLoadingHome = true
         defer { isLoadingHome = false }
-        do {
-            if isAudiobookshelfSession {
-                libraries = []
-                onDeck = []
-                let libs = try await withAbsClient { try await $0.libraries() }
-                absLibraries = libs.filter(\.isBookLibrary)
-                continueListening = try await withAbsClient { try await $0.itemsInProgress(limit: 25) }
-            } else {
-                absLibraries = []
-                continueListening = []
-                libraries = try await withClient { try await $0.libraries() }
-                onDeck = try await withClient { try await $0.onDeck(libraryId: 0, page: 1, pageSize: 20) }.items
+
+        var libraries: [SourcedLibrary] = []
+        var onDeck: [SourcedSeries] = []
+        var listening: [SourcedListeningItem] = []
+        var errors: [String] = []
+
+        for account in accounts {
+            let slice = await fetchHomeSlice(for: account)
+            libraries.append(contentsOf: slice.libraries)
+            onDeck.append(contentsOf: slice.onDeck)
+            listening.append(contentsOf: slice.listening)
+            if let error = slice.error {
+                errors.append("\(slice.accountLabel): \(error)")
             }
-            homeError = nil
-        } catch {
-            homeError = offlineAwareMessage(for: error)
         }
+
+        sourcedLibraries = libraries.sorted {
+            $0.accountLabel.localizedCaseInsensitiveCompare($1.accountLabel) == .orderedAscending
+                || ($0.accountLabel == $1.accountLabel && $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending)
+        }
+        sourcedOnDeck = onDeck
+        sourcedListening = listening
+        homeError = errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
 
     func refreshTokensQuietly() async {
-        guard let session, session.kind == .kavita else { return }
-        try? await refreshSession()
+        for account in accounts where account.kind == .kavita {
+            try? await refreshSession(accountId: account.id)
+        }
     }
 
-    func absItems(libraryId: String, page: Int = 0) async throws -> AbsLibraryItemsPage {
-        try await withAbsClient { try await $0.items(in: libraryId, page: page, limit: 50) }
+    func absItems(accountId: String, libraryId: String, page: Int = 0) async throws -> AbsLibraryItemsPage {
+        try await withAbsClient(accountId: accountId) { try await $0.items(in: libraryId, page: page, limit: 50) }
     }
 
-    func openAudiobook(_ item: AbsLibraryItem) {
-        activeAudiobook = AudiobookLaunch(id: item.id, title: item.title, author: item.author)
+    func openAudiobook(_ item: AbsLibraryItem, accountId: String) {
+        activeAudiobook = AudiobookLaunch(
+            id: item.id,
+            accountId: accountId,
+            title: item.title,
+            author: item.author
+        )
     }
 
-    func absCoverURL(itemId: String) -> URL? {
-        guard let session, session.kind == .audiobookshelf,
-              let client = absClient else { return nil }
-        return client.coverURL(itemId: itemId, token: session.token)
+    func absCoverURL(accountId: String, itemId: String) -> URL? {
+        guard let account = account(id: accountId),
+              let client = absClients[accountId] else { return nil }
+        return client.coverURL(itemId: itemId, token: account.token)
     }
 
-    func absCoverImage(itemId: String) async -> UIImage? {
-        guard let url = absCoverURL(itemId: itemId),
-              let client = absClient else { return nil }
+    func absCoverImage(accountId: String, itemId: String) async -> UIImage? {
+        guard let url = absCoverURL(accountId: accountId, itemId: itemId),
+              let client = absClients[accountId] else { return nil }
         if let cached = images.object(forKey: url as NSURL) {
             return cached
         }
@@ -418,13 +421,14 @@ final class ShelfModel {
         }
     }
 
-    func startAbsPlayback(itemId: String) async throws -> (AbsPlaybackSession, [URL]) {
-        let deviceId = session?.deviceId ?? "shelf"
-        let playback = try await withAbsClient { try await $0.startPlayback(itemId: itemId, deviceId: deviceId) }
-        let token = session?.token ?? ""
+    func startAbsPlayback(accountId: String, itemId: String) async throws -> (AbsPlaybackSession, [URL]) {
+        let account = try requireAccount(id: accountId)
+        let playback = try await withAbsClient(accountId: accountId) {
+            try await $0.startPlayback(itemId: itemId, deviceId: account.deviceId)
+        }
         let urls = (playback.audioTracks ?? []).compactMap { track -> URL? in
             guard let content = track.contentUrl else { return nil }
-            return absClient?.absoluteMediaURL(content, token: token)
+            return absClients[accountId]?.absoluteMediaURL(content, token: account.token)
         }
         guard !urls.isEmpty else {
             throw KavitaError.transport("Audiobookshelf did not return playable audio tracks.")
@@ -432,10 +436,16 @@ final class ShelfModel {
         return (playback, urls)
     }
 
-    func syncAbsProgress(itemId: String, sessionId: String?, currentTime: Double, duration: Double, listened: Double) async {
-        guard isAudiobookshelfSession else { return }
+    func syncAbsProgress(
+        accountId: String,
+        itemId: String,
+        sessionId: String?,
+        currentTime: Double,
+        duration: Double,
+        listened: Double
+    ) async {
         let finished = duration > 0 && currentTime >= duration - 1
-        try? await withAbsClient {
+        try? await withAbsClient(accountId: accountId) {
             try await $0.syncProgress(
                 itemId: itemId,
                 currentTime: currentTime,
@@ -444,44 +454,60 @@ final class ShelfModel {
             )
         }
         if let sessionId {
-            try? await withAbsClient {
+            try? await withAbsClient(accountId: accountId) {
                 try await $0.syncSession(sessionId: sessionId, currentTime: currentTime, timeListening: listened)
             }
         }
     }
 
-    func closeAbsSession(_ sessionId: String) async {
-        try? await withAbsClient { try await $0.closeSession(sessionId: sessionId) }
+    func closeAbsSession(accountId: String, sessionId: String) async {
+        try? await withAbsClient(accountId: accountId) { try await $0.closeSession(sessionId: sessionId) }
     }
 
-    func seriesPage(libraryId: Int, page: Int, pageSize: Int) async throws -> Page<Series> {
-        try await withClient { try await $0.series(in: libraryId, page: page, pageSize: pageSize) }
+    func seriesPage(accountId: String, libraryId: Int, page: Int, pageSize: Int) async throws -> Page<Series> {
+        try await withClient(accountId: accountId) { try await $0.series(in: libraryId, page: page, pageSize: pageSize) }
     }
 
-    func volumes(seriesId: Int) async throws -> [Volume] {
-        try await withClient { try await $0.volumes(seriesId: seriesId) }
+    func volumes(accountId: String?, seriesId: Int) async throws -> [Volume] {
+        try await withClient(accountId: accountId) { try await $0.volumes(seriesId: seriesId) }
     }
 
-    func search(query: String) async throws -> [SearchHit] {
-        let group = try await withClient { try await $0.search(query: query) }
-        return group.series ?? []
+    func search(query: String) async throws -> [SourcedSearchHit] {
+        var hits: [SourcedSearchHit] = []
+        var errors: [String] = []
+        for account in accounts where account.kind == .kavita {
+            do {
+                let group = try await withClient(accountId: account.id) { try await $0.search(query: query) }
+                let label = account.accountLabel
+                hits.append(contentsOf: (group.series ?? []).map {
+                    SourcedSearchHit(accountId: account.id, accountLabel: label, hit: $0)
+                })
+            } catch {
+                errors.append("\(account.accountLabel): \(error.localizedDescription)")
+            }
+        }
+        if hits.isEmpty, let first = errors.first {
+            throw KavitaError.transport(first)
+        }
+        return hits
     }
 
-    func continueReading(_ series: Series) async {
+    func continueReading(_ item: SourcedSeries) async {
         do {
-            let chapter = try await chapterForContinue(seriesId: series.id)
-            open(chapter: chapter, series: series)
+            let chapter = try await chapterForContinue(accountId: item.accountId, seriesId: item.series.id)
+            open(chapter: chapter, series: item.series, accountId: item.accountId)
         } catch {
             homeError = error.localizedDescription
         }
     }
 
-    func chapterForContinue(seriesId: Int) async throws -> Chapter {
-        try await withClient { try await $0.continuePoint(seriesId: seriesId) }
+    func chapterForContinue(accountId: String, seriesId: Int) async throws -> Chapter {
+        try await withClient(accountId: accountId) { try await $0.continuePoint(seriesId: seriesId) }
     }
 
-    func open(chapter: Chapter, series: Series, fromStart: Bool = false, forcedPage: Int? = nil) {
+    func open(chapter: Chapter, series: Series, accountId: String?, fromStart: Bool = false, forcedPage: Int? = nil) {
         activeReader = makeLaunch(
+            accountId: accountId,
             chapter: chapter,
             seriesId: series.id,
             libraryId: series.resolvedLibraryId,
@@ -493,6 +519,7 @@ final class ShelfModel {
     }
 
     func makeLaunch(
+        accountId: String? = nil,
         chapter: Chapter,
         seriesId: Int,
         libraryId: Int,
@@ -504,6 +531,7 @@ final class ShelfModel {
         let format = chapter.resolvedFormat == .unknown ? formatFallback : chapter.resolvedFormat
         readerSyncError = nil
         return ReaderLaunch(
+            accountId: accountId ?? session?.id,
             chapterId: chapter.id,
             seriesId: seriesId,
             volumeId: chapter.volumeId ?? 0,
@@ -518,32 +546,36 @@ final class ShelfModel {
         )
     }
 
-    func chapter(id: Int) async throws -> Chapter {
-        try await withClient { try await $0.chapter(id: id) }
+    func chapter(accountId: String?, id: Int) async throws -> Chapter {
+        try await withClient(accountId: accountId) { try await $0.chapter(id: id) }
     }
 
-    func seriesMetadata(seriesId: Int) async throws -> SeriesMetadata {
-        try await withClient { try await $0.seriesMetadata(seriesId: seriesId) }
+    func seriesMetadata(accountId: String?, seriesId: Int) async throws -> SeriesMetadata {
+        try await withClient(accountId: accountId) { try await $0.seriesMetadata(seriesId: seriesId) }
     }
 
-    func seriesBookmarks(seriesId: Int) async throws -> [PageBookmark] {
-        try await withClient { try await $0.bookmarks(seriesId: seriesId) }
+    func seriesBookmarks(accountId: String?, seriesId: Int) async throws -> [PageBookmark] {
+        try await withClient(accountId: accountId) { try await $0.bookmarks(seriesId: seriesId) }
     }
 
-    func addBookmark(seriesId: Int, volumeId: Int, chapterId: Int, page: Int) async throws {
-        try await withClient { try await $0.addBookmark(seriesId: seriesId, volumeId: volumeId, chapterId: chapterId, page: page) }
+    func addBookmark(accountId: String?, seriesId: Int, volumeId: Int, chapterId: Int, page: Int) async throws {
+        try await withClient(accountId: accountId) {
+            try await $0.addBookmark(seriesId: seriesId, volumeId: volumeId, chapterId: chapterId, page: page)
+        }
     }
 
-    func removeBookmark(_ bookmark: PageBookmark) async throws {
-        try await withClient { try await $0.removeBookmark(bookmark) }
+    func removeBookmark(accountId: String?, _ bookmark: PageBookmark) async throws {
+        try await withClient(accountId: accountId) { try await $0.removeBookmark(bookmark) }
     }
 
-    func markChapterRead(seriesId: Int, chapterId: Int) async throws {
-        try await withClient { try await $0.markChapterRead(seriesId: seriesId, chapterId: chapterId) }
+    func markChapterRead(accountId: String, seriesId: Int, chapterId: Int) async throws {
+        try await withClient(accountId: accountId) { try await $0.markChapterRead(seriesId: seriesId, chapterId: chapterId) }
     }
 
-    func markChapterUnread(seriesId: Int, chapterId: Int) async throws {
-        try await withClient { try await $0.markChaptersUnread(seriesId: seriesId, chapterIds: [chapterId]) }
+    func markChapterUnread(accountId: String, seriesId: Int, chapterId: Int) async throws {
+        try await withClient(accountId: accountId) {
+            try await $0.markChaptersUnread(seriesId: seriesId, chapterIds: [chapterId])
+        }
     }
 
     func isDownloading(chapterId: Int) -> Bool {
@@ -551,7 +583,7 @@ final class ShelfModel {
     }
 
     @discardableResult
-    func downloadChapter(_ chapter: Chapter, series: Series) async throws -> DownloadItem {
+    func downloadChapter(_ chapter: Chapter, series: Series, accountId: String) async throws -> DownloadItem {
         guard !downloadingChapterIds.contains(chapter.id) else {
             if let existing = DownloadStore.item(chapterId: chapter.id) { return existing }
             throw KavitaError.transport("That download is already in progress.")
@@ -563,6 +595,7 @@ final class ShelfModel {
         var scroll: String?
         if isOnline {
             let launch = makeLaunch(
+                accountId: accountId,
                 chapter: chapter,
                 seriesId: series.id,
                 libraryId: series.resolvedLibraryId,
@@ -573,13 +606,16 @@ final class ShelfModel {
             pageIndex = position.pageIndex
             scroll = position.bookScrollId
         }
-        let file = try await withClient { try await $0.downloadChapter(chapterId: chapter.id) }
+        let file = try await withClient(accountId: accountId) { try await $0.downloadChapter(chapterId: chapter.id) }
+        let label = account(id: accountId)?.accountLabel
         let item = try DownloadStore.save(
             chapter: chapter,
             series: series,
             file: file,
             pageIndex: pageIndex,
-            bookScrollId: scroll
+            bookScrollId: scroll,
+            accountId: accountId,
+            accountLabel: label
         )
         downloads = DownloadStore.loadAll()
         return item
@@ -625,6 +661,7 @@ final class ShelfModel {
         switch kind {
         case .pdf:
             return ReaderLaunch(
+                accountId: item.accountId,
                 chapterId: item.chapterId,
                 seriesId: item.seriesId,
                 volumeId: item.volumeId,
@@ -646,6 +683,7 @@ final class ShelfModel {
                 into: DownloadStore.pagesDirectory(for: item.chapterId)
             )
             return ReaderLaunch(
+                accountId: item.accountId,
                 chapterId: item.chapterId,
                 seriesId: item.seriesId,
                 volumeId: item.volumeId,
@@ -665,6 +703,7 @@ final class ShelfModel {
             )
             let count = max(book.spineFiles.count, 1)
             return ReaderLaunch(
+                accountId: item.accountId,
                 chapterId: item.chapterId,
                 seriesId: item.seriesId,
                 volumeId: item.volumeId,
@@ -685,14 +724,14 @@ final class ShelfModel {
     func syncDownloadProgressToServer() async {
         guard isKavitaSession else { return }
         let pending = DownloadStore.loadAll().filter(\.needsSync)
-        guard !pending.isEmpty, isOnline, client != nil else { return }
+        guard !pending.isEmpty, isOnline, hasKavitaAccounts else { return }
         var remainingErrors: [String] = []
         for item in pending {
             var pageCount = max(item.pageCount, 1)
             var pageIndex = min(max(0, item.pageIndex), pageCount - 1)
             // Map local EPUB spine progress onto Kavita’s page count when they differ.
             if ReadingKind.kind(for: item.format) == .epub,
-               let info = try? await withClient({ try await $0.bookInfo(chapterId: item.chapterId) }),
+               let info = try? await withClient(accountId: item.accountId, { try await $0.bookInfo(chapterId: item.chapterId) }),
                let serverPages = info.pages, serverPages > 0 {
                 if pageCount > 1, serverPages != pageCount {
                     let ratio = Double(pageIndex) / Double(pageCount - 1)
@@ -702,6 +741,7 @@ final class ShelfModel {
                 pageIndex = min(max(0, pageIndex), max(pageCount - 1, 0))
             }
             let launch = ReaderLaunch(
+                accountId: item.accountId,
                 chapterId: item.chapterId,
                 seriesId: item.seriesId,
                 volumeId: item.volumeId,
@@ -734,12 +774,15 @@ final class ShelfModel {
     }
 
     /// Continue Reading thumbnail progress, preferring in-progress download progress when present.
-    func continueProgressFraction(for series: Series) -> Double? {
-        if let item = downloads.first(where: { $0.seriesId == series.id }), item.pageCount > 0 {
-            let local = min(1, Double(item.pageIndex + 1) / Double(max(item.pageCount, 1)))
+    func continueProgressFraction(for item: SourcedSeries) -> Double? {
+        let series = item.series
+        if let download = downloads.first(where: {
+            $0.seriesId == series.id && ($0.accountId == nil || $0.accountId == item.accountId)
+        }), download.pageCount > 0 {
+            let local = min(1, Double(download.pageIndex + 1) / Double(max(download.pageCount, 1)))
             if let server = series.progressFraction {
                 // While local edits are pending, trust local; otherwise take the farther position.
-                return item.needsSync ? local : max(server, local)
+                return download.needsSync ? local : max(server, local)
             }
             return local
         }
@@ -768,10 +811,10 @@ final class ShelfModel {
         return text
     }
 
-    func open(hit: SearchHit) async throws {
-        let series = try await withClient { try await $0.series(id: hit.seriesId) }
-        let chapter = try await withClient { try await $0.continuePoint(seriesId: series.id) }
-        open(chapter: chapter, series: series)
+    func open(hit: SourcedSearchHit) async throws {
+        let series = try await withClient(accountId: hit.accountId) { try await $0.series(id: hit.hit.seriesId) }
+        let chapter = try await withClient(accountId: hit.accountId) { try await $0.continuePoint(seriesId: series.id) }
+        open(chapter: chapter, series: series, accountId: hit.accountId)
     }
 
     func prepare(_ launch: ReaderLaunch) async throws -> ReaderLaunch {
@@ -787,7 +830,7 @@ final class ShelfModel {
         }
         var updated = launch
         if ReadingKind.kind(for: launch.format) == .epub {
-            let info = try await withClient { try await $0.bookInfo(chapterId: launch.chapterId) }
+            let info = try await withClient(accountId: launch.accountId) { try await $0.bookInfo(chapterId: launch.chapterId) }
             if let pages = info.pages, pages > 0 {
                 updated.pageCount = pages
             }
@@ -796,7 +839,7 @@ final class ShelfModel {
             }
             return updated
         }
-        let info = try await withClient { try await $0.chapterInfo(chapterId: launch.chapterId) }
+        let info = try await withClient(accountId: launch.accountId) { try await $0.chapterInfo(chapterId: launch.chapterId) }
         if let pages = info.pages, pages > 0 {
             updated.pageCount = pages
         }
@@ -832,12 +875,12 @@ final class ShelfModel {
         }
         do {
             if let hash = launch.koreaderHash,
-               let book = try await withClient({ try await $0.koreaderProgress(hash: hash) }),
+               let book = try await withClient(accountId: launch.accountId, { try await $0.koreaderProgress(hash: hash) }),
                let raw = book.progress,
                let decoded = KoreaderProgress.decode(raw) {
                 return decoded
             }
-            let progress = try await withClient { try await $0.progress(chapterId: launch.chapterId) }
+            let progress = try await withClient(accountId: launch.accountId) { try await $0.progress(chapterId: launch.chapterId) }
             return DecodedKoreaderPosition(pageIndex: progress.pageNum ?? 0, bookScrollId: progress.bookScrollId)
         } catch {
             return DecodedKoreaderPosition(pageIndex: 0)
@@ -892,12 +935,13 @@ final class ShelfModel {
         let stored = KoreaderProgress.storedPageIndex(currentIndex: pageIndex, pageCount: pageCount)
         let scroll = keepScroll ? bookScrollId : nil
         do {
-            try await withClient { client in
+            let deviceId = self.account(id: launch.accountId)?.deviceId ?? self.session?.deviceId ?? "shelf"
+            try await withClient(accountId: launch.accountId) { client in
                 if let hash = launch.koreaderHash {
                     let encoded = KoreaderProgress.encode(pageIndex: stored, format: launch.format, bookScrollId: scroll)
                     let payload = KoreaderProgress.payload(
                         documentHash: hash,
-                        deviceId: self.session?.deviceId ?? "shelf",
+                        deviceId: deviceId,
                         progress: encoded,
                         pageIndex: stored,
                         pageCount: max(pageCount, 1)
@@ -921,28 +965,27 @@ final class ShelfModel {
     }
 
     func adjacentLaunch(after launch: ReaderLaunch, forward: Bool) async throws -> ReaderLaunch? {
-        let identifier = try await withClient { client in
+        let identifier = try await withClient(accountId: launch.accountId) { client in
             forward
                 ? try await client.nextChapter(seriesId: launch.seriesId, volumeId: launch.volumeId, chapterId: launch.chapterId)
                 : try await client.previousChapter(seriesId: launch.seriesId, volumeId: launch.volumeId, chapterId: launch.chapterId)
         }
         guard identifier > 0, identifier != launch.chapterId else { return nil }
-        let chapter = try await withClient { try await $0.chapter(id: identifier) }
+        let chapter = try await withClient(accountId: launch.accountId) { try await $0.chapter(id: identifier) }
         return launch.replacing(chapter: chapter, seriesTitle: launch.seriesTitle)
     }
 
-    func bookPage(chapterId: Int, page: Int) async throws -> String {
-        let key = "\(chapterId):\(page)" as NSString
+    func bookPage(accountId: String?, chapterId: Int, page: Int) async throws -> String {
+        let key = "\(accountId ?? "default"):\(chapterId):\(page)" as NSString
         if let cached = bookPages.object(forKey: key) {
             return cached as String
         }
-        let fragment = try await withClient { try await $0.bookPage(chapterId: chapterId, page: page) }
+        let fragment = try await withClient(accountId: accountId) { try await $0.bookPage(chapterId: chapterId, page: page) }
         bookPages.setObject(fragment as NSString, forKey: key)
         return fragment
     }
 
-    /// Warm the next/previous spine pages so online flipping stays download-snappy.
-    func prefetchBookPages(chapterId: Int, around page: Int, pageCount: Int, radius: Int = 4) {
+    func prefetchBookPages(accountId: String?, chapterId: Int, around page: Int, pageCount: Int, radius: Int = 4) {
         bookPrefetchTask?.cancel()
         let count = max(pageCount, 1)
         bookPrefetchTask = Task { [weak self] in
@@ -956,36 +999,35 @@ final class ShelfModel {
                 if Task.isCancelled { return }
                 let target = page + offset
                 guard target >= 0, target < count else { continue }
-                let fragment = try? await self.bookPage(chapterId: chapterId, page: target)
+                let fragment = try? await self.bookPage(accountId: accountId, chapterId: chapterId, page: target)
                 if let fragment {
-                    await self.prefetchEpubResources(in: fragment)
+                    await self.prefetchEpubResources(accountId: accountId, in: fragment)
                 }
             }
-            // Also warm resources referenced by the page the reader is on.
-            if let current = try? await self.bookPage(chapterId: chapterId, page: page) {
-                await self.prefetchEpubResources(in: current)
+            if let current = try? await self.bookPage(accountId: accountId, chapterId: chapterId, page: page) {
+                await self.prefetchEpubResources(accountId: accountId, in: current)
             }
         }
     }
 
-    func makeEpubResourceHandler() -> EpubResourceSchemeHandler {
+    func makeEpubResourceHandler(accountId: String?) -> EpubResourceSchemeHandler {
         EpubResourceSchemeHandler(
             cache: epubResources,
-            transportScheme: epubScheme(),
+            transportScheme: epubScheme(accountId: accountId),
             loader: { [weak self] url in
                 guard let self else { throw KavitaError.unauthorized("Signed out") }
-                return try await self.loadEpubResource(url)
+                return try await self.loadEpubResource(accountId: accountId, url)
             }
         )
     }
 
-    func loadEpubResource(_ url: URL) async throws -> (Data, String?) {
-        let data = try await withClient { try await $0.data(from: url) }
+    func loadEpubResource(accountId: String?, _ url: URL) async throws -> (Data, String?) {
+        let data = try await withClient(accountId: accountId) { try await $0.data(from: url) }
         let mime = EpubResourceSchemeHandler.guessMIMEType(for: url)
         return (data, mime)
     }
 
-    private func prefetchEpubResources(in fragment: String) async {
+    private func prefetchEpubResources(accountId: String?, in fragment: String) async {
         let html = EpubHTML.document(from: fragment)
         guard let regex = try? NSRegularExpression(
             pattern: #"shelf-epub://([^"'\)\s]+)"#,
@@ -995,7 +1037,7 @@ final class ShelfModel {
         }
         let range = NSRange(html.startIndex..<html.endIndex, in: html)
         let matches = regex.matches(in: html, options: [], range: range)
-        let transport = epubScheme()
+        let transport = epubScheme(accountId: accountId)
         for match in matches {
             if Task.isCancelled { return }
             guard let urlRange = Range(match.range, in: html) else { continue }
@@ -1005,7 +1047,7 @@ final class ShelfModel {
             guard let remote = EpubResourceSchemeHandler.remoteURL(from: shelfURL, transportScheme: transport) else {
                 continue
             }
-            if let (data, mime) = try? await loadEpubResource(remote) {
+            if let (data, mime) = try? await loadEpubResource(accountId: accountId, remote) {
                 epubResources.setObject(
                     EpubResourceSchemeHandler.CacheEntry(data: data as NSData, mimeType: mime ?? "application/octet-stream"),
                     forKey: shelfURL as NSURL
@@ -1014,15 +1056,15 @@ final class ShelfModel {
         }
     }
 
-    func bookChapters(chapterId: Int) async throws -> [BookChapterItem] {
-        try await withClient { try await $0.bookChapters(chapterId: chapterId) }
+    func bookChapters(accountId: String?, chapterId: Int) async throws -> [BookChapterItem] {
+        try await withClient(accountId: accountId) { try await $0.bookChapters(chapterId: chapterId) }
     }
 
-    func pdfData(chapterId: Int, localFileURL: URL? = nil) async throws -> Data {
+    func pdfData(accountId: String?, chapterId: Int, localFileURL: URL? = nil) async throws -> Data {
         if let localFileURL {
             return try Data(contentsOf: localFileURL)
         }
-        return try await withClient { client in
+        return try await withClient(accountId: accountId) { client in
             let apiKey = await client.currentAPIKey
             guard let url = client.pdfURL(chapterId: chapterId, apiKey: apiKey) else {
                 throw KavitaError.invalidServerURL
@@ -1031,7 +1073,7 @@ final class ShelfModel {
         }
     }
 
-    func pageImage(chapterId: Int, page: Int, localPageURLs: [URL]? = nil) async -> UIImage? {
+    func pageImage(accountId: String?, chapterId: Int, page: Int, localPageURLs: [URL]? = nil) async -> UIImage? {
         if let localPageURLs {
             guard page >= 0, page < localPageURLs.count else { return nil }
             let url = localPageURLs[page]
@@ -1043,7 +1085,7 @@ final class ShelfModel {
             return image
         }
         do {
-            return try await withClient { client in
+            return try await withClient(accountId: accountId) { client in
                 let apiKey = await client.currentAPIKey
                 guard let url = client.readerPageURL(chapterId: chapterId, page: page, apiKey: apiKey) else { return nil }
                 if let cached = self.images.object(forKey: url as NSURL) {
@@ -1059,9 +1101,8 @@ final class ShelfModel {
         }
     }
 
-    /// Warm nearby comic pages in memory so online flips stay download-snappy.
-    /// Skipped for on-disk downloads — those are already local.
     func prefetchPageImages(
+        accountId: String?,
         chapterId: Int,
         around page: Int,
         pageCount: Int,
@@ -1082,46 +1123,46 @@ final class ShelfModel {
                 if Task.isCancelled { return }
                 let target = page + offset
                 guard target >= 0, target < count else { continue }
-                _ = await self.pageImage(chapterId: chapterId, page: target, localPageURLs: nil)
+                _ = await self.pageImage(accountId: accountId, chapterId: chapterId, page: target, localPageURLs: nil)
             }
         }
     }
 
-    func coverImage(seriesId: Int) async -> UIImage? {
-        await remoteImage { client, apiKey in
+    func coverImage(accountId: String?, seriesId: Int) async -> UIImage? {
+        await remoteImage(accountId: accountId) { client, apiKey in
             client.seriesCoverURL(seriesId: seriesId, apiKey: apiKey)
         }
     }
 
-    func libraryImage(libraryId: Int) async -> UIImage? {
-        await remoteImage { client, apiKey in
+    func libraryImage(accountId: String?, libraryId: Int) async -> UIImage? {
+        await remoteImage(accountId: accountId) { client, apiKey in
             client.libraryCoverURL(libraryId: libraryId, apiKey: apiKey)
         }
     }
 
-    func chapterImage(chapterId: Int) async -> UIImage? {
-        await remoteImage { client, apiKey in
+    func chapterImage(accountId: String?, chapterId: Int) async -> UIImage? {
+        await remoteImage(accountId: accountId) { client, apiKey in
             client.chapterCoverURL(chapterId: chapterId, apiKey: apiKey)
         }
     }
 
-    func volumeImage(volumeId: Int) async -> UIImage? {
-        await remoteImage { client, apiKey in
+    func volumeImage(accountId: String?, volumeId: Int) async -> UIImage? {
+        await remoteImage(accountId: accountId) { client, apiKey in
             client.volumeCoverURL(volumeId: volumeId, apiKey: apiKey)
         }
     }
 
-    func epubScheme() -> String {
-        guard let server = session?.serverURL, let address = try? ServerAddress(userInput: server) else {
+    func epubScheme(accountId: String?) -> String {
+        let account = account(id: accountId) ?? session
+        guard let server = account?.serverURL, let address = try? ServerAddress(userInput: server) else {
             return "https"
         }
         return address.origin.scheme ?? "https"
     }
 
-    /// `makeURL` stays synchronous. It only calls nonisolated URL builders, after the API key has been copied off the actor.
-    private func remoteImage(_ makeURL: (KavitaClient, String) -> URL?) async -> UIImage? {
+    private func remoteImage(accountId: String?, _ makeURL: (KavitaClient, String) -> URL?) async -> UIImage? {
         do {
-            return try await withClient { client in
+            return try await withClient(accountId: accountId) { client in
                 let apiKey = await client.currentAPIKey
                 guard let url = makeURL(client, apiKey) else { return nil }
                 if let cached = self.images.object(forKey: url as NSURL) {
@@ -1137,33 +1178,119 @@ final class ShelfModel {
         }
     }
 
-    private func withClient<T>(_ work: (KavitaClient) async throws -> T) async throws -> T {
-        guard let client else {
+    private struct AccountHomeSlice {
+        var accountLabel: String
+        var libraries: [SourcedLibrary]
+        var onDeck: [SourcedSeries]
+        var listening: [SourcedListeningItem]
+        var error: String?
+    }
+
+    private func fetchHomeSlice(for account: StoredSession) async -> AccountHomeSlice {
+        let label = account.accountLabel
+        do {
+            switch account.kind {
+            case .kavita:
+                let libs = try await withClient(accountId: account.id) { try await $0.libraries() }
+                let deck = try await withClient(accountId: account.id) {
+                    try await $0.onDeck(libraryId: 0, page: 1, pageSize: 20)
+                }.items
+                return AccountHomeSlice(
+                    accountLabel: label,
+                    libraries: libs.map {
+                        SourcedLibrary(accountId: account.id, accountLabel: label, kind: .kavita, kavita: $0, abs: nil)
+                    },
+                    onDeck: deck.map {
+                        SourcedSeries(accountId: account.id, accountLabel: label, series: $0)
+                    },
+                    listening: [],
+                    error: nil
+                )
+            case .audiobookshelf:
+                let libs = try await withAbsClient(accountId: account.id) { try await $0.libraries() }
+                    .filter(\.isBookLibrary)
+                let listening = try await withAbsClient(accountId: account.id) { try await $0.itemsInProgress(limit: 25) }
+                return AccountHomeSlice(
+                    accountLabel: label,
+                    libraries: libs.map {
+                        SourcedLibrary(accountId: account.id, accountLabel: label, kind: .audiobookshelf, kavita: nil, abs: $0)
+                    },
+                    onDeck: [],
+                    listening: listening.map {
+                        SourcedListeningItem(accountId: account.id, accountLabel: label, item: $0)
+                    },
+                    error: nil
+                )
+            }
+        } catch {
+            return AccountHomeSlice(
+                accountLabel: label,
+                libraries: [],
+                onDeck: [],
+                listening: [],
+                error: offlineAwareMessage(for: error)
+            )
+        }
+    }
+
+    private func account(id: String?) -> StoredSession? {
+        guard let id else { return nil }
+        return accounts.first(where: { $0.id == id }) ?? (session?.id == id ? session : nil)
+    }
+
+    private func requireAccount(id: String) throws -> StoredSession {
+        guard let account = account(id: id) else {
+            throw KavitaError.unauthorized("That source is no longer signed in.")
+        }
+        return account
+    }
+
+    private func resolvedKavitaAccountId(_ explicit: String?) -> String? {
+        if let explicit, accounts.contains(where: { $0.id == explicit && $0.kind == .kavita }) {
+            return explicit
+        }
+        if let session, session.kind == .kavita { return session.id }
+        return accounts.first(where: { $0.kind == .kavita })?.id
+    }
+
+    private func withClient<T>(accountId: String? = nil, _ work: (KavitaClient) async throws -> T) async throws -> T {
+        guard let id = resolvedKavitaAccountId(accountId),
+              let client = kavitaClients[id] else {
             throw KavitaError.unauthorized("Sign in to Kavita.")
         }
         do {
             return try await work(client)
         } catch KavitaError.unauthorized {
-            try await refreshSession()
-            return try await work(client)
+            try await refreshSession(accountId: id)
+            guard let refreshed = kavitaClients[id] else {
+                throw KavitaError.unauthorized("Sign in to Kavita.")
+            }
+            return try await work(refreshed)
         }
     }
 
-    private func refreshSession() async throws {
+    private func withAbsClient<T>(accountId: String, _ work: (AudiobookshelfClient) async throws -> T) async throws -> T {
+        guard let client = absClients[accountId] else {
+            throw KavitaError.unauthorized("Sign in to Audiobookshelf.")
+        }
+        return try await work(client)
+    }
+
+    private func refreshSession(accountId: String) async throws {
         if let authRefresh {
             try await authRefresh.value
             return
         }
         let task = Task { @MainActor in
-            try await self.refreshOrLogin()
+            try await self.refreshOrLogin(accountId: accountId)
         }
         authRefresh = task
         defer { authRefresh = nil }
         try await task.value
     }
 
-    private func refreshOrLogin() async throws {
-        guard let session else {
+    private func refreshOrLogin(accountId: String) async throws {
+        guard let session = account(id: accountId), session.kind == .kavita else {
             throw KavitaError.unauthorized("Sign in to Kavita.")
         }
         let address = try ServerAddress(userInput: session.serverURL)
@@ -1177,8 +1304,8 @@ final class ShelfModel {
             updated.token = token
             updated.refreshToken = refresh
             try KeychainStore.save(updated)
-            self.session = updated
-            await client?.setToken(token)
+            reloadAccountsFromKeychain()
+            rebuildClients()
             return
         }
         let account = try await KavitaClient.login(
@@ -1266,14 +1393,14 @@ final class ShelfModel {
 
     private func applySession(_ stored: StoredSession) {
         session = stored
-        bindClients(for: stored)
         prefilledServer = stored.serverURL
         prefilledUsername = stored.username
         prefilledSource = stored.kind
-        libraries = []
-        onDeck = []
-        absLibraries = []
-        continueListening = []
+        reloadAccountsFromKeychain()
+        rebuildClients()
+        sourcedLibraries = []
+        sourcedOnDeck = []
+        sourcedListening = []
         activeReader = nil
         activeAudiobook = nil
         homeError = nil
@@ -1287,24 +1414,26 @@ final class ShelfModel {
         imagePrefetchTask = nil
     }
 
-    private func bindClients(for session: StoredSession) {
-        client = nil
-        absClient = nil
-        guard let address = try? ServerAddress(userInput: session.serverURL) else { return }
-        switch session.kind {
-        case .kavita:
-            client = KavitaClient(
-                address: address,
-                token: session.token,
-                apiKey: session.apiKey,
-                session: urlSession
-            )
-        case .audiobookshelf:
-            absClient = AudiobookshelfClient(
-                address: address,
-                token: session.token,
-                session: urlSession
-            )
+    private func rebuildClients() {
+        kavitaClients = [:]
+        absClients = [:]
+        for account in accounts {
+            guard let address = try? ServerAddress(userInput: account.serverURL) else { continue }
+            switch account.kind {
+            case .kavita:
+                kavitaClients[account.id] = KavitaClient(
+                    address: address,
+                    token: account.token,
+                    apiKey: account.apiKey,
+                    session: urlSession
+                )
+            case .audiobookshelf:
+                absClients[account.id] = AudiobookshelfClient(
+                    address: address,
+                    token: account.token,
+                    session: urlSession
+                )
+            }
         }
     }
 
@@ -1332,12 +1461,11 @@ final class ShelfModel {
 
     private func clearSessionState() {
         session = nil
-        client = nil
-        absClient = nil
-        libraries = []
-        onDeck = []
-        absLibraries = []
-        continueListening = []
+        kavitaClients = [:]
+        absClients = [:]
+        sourcedLibraries = []
+        sourcedOnDeck = []
+        sourcedListening = []
         activeReader = nil
         activeAudiobook = nil
         homeError = nil
@@ -1351,18 +1479,6 @@ final class ShelfModel {
         bookPrefetchTask = nil
         imagePrefetchTask?.cancel()
         imagePrefetchTask = nil
-    }
-
-    private func withAbsClient<T>(_ work: (AudiobookshelfClient) async throws -> T) async throws -> T {
-        guard let absClient else {
-            throw KavitaError.unauthorized("Sign in to Audiobookshelf.")
-        }
-        do {
-            return try await work(absClient)
-        } catch KavitaError.unauthorized {
-            // ABS has no refresh-token flow; force a password re-login.
-            throw KavitaError.unauthorized("Sign in to Audiobookshelf again.")
-        }
     }
 }
 

@@ -322,10 +322,7 @@ struct SearchView: View {
                 item: AbsLibraryItem(
                     id: entry.entityId,
                     media: AbsMedia(
-                        metadata: AbsMediaMetadata(
-                            title: entry.title,
-                            authorName: entry.subtitle == entry.accountLabel ? nil : entry.subtitle
-                        )
+                        metadata: AbsMediaMetadata(title: entry.title)
                     )
                 )
             )

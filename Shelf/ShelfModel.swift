@@ -797,7 +797,6 @@ final class ShelfModel {
         for account in accounts where account.kind == .kavita {
             do {
                 let group = try await withClient(accountId: account.id) { try await $0.search(query: query) }
-                let label = account.accountLabel
                 let chapters = group.chapters ?? []
                 let seriesHits = group.series ?? []
 
@@ -817,7 +816,9 @@ final class ShelfModel {
                 for chapter in chapters {
                     let row = LibrarySearchResult(
                         accountId: account.id,
-                        accountLabel: label,
+                        username: account.username,
+                        sourceKind: account.kind,
+                        libraryName: nil,
                         kind: .kavitaChapter(chapter)
                     )
                     guard seen.insert(row.id).inserted else { continue }
@@ -840,7 +841,9 @@ final class ShelfModel {
                             )
                             let row = LibrarySearchResult(
                                 accountId: account.id,
-                                accountLabel: label,
+                                username: account.username,
+                                sourceKind: account.kind,
+                                libraryName: hit.libraryName,
                                 kind: .kavitaChapter(preferred)
                             )
                             guard seen.insert(row.id).inserted else { continue }
@@ -850,7 +853,9 @@ final class ShelfModel {
                     } else {
                         let row = LibrarySearchResult(
                             accountId: account.id,
-                            accountLabel: label,
+                            username: account.username,
+                            sourceKind: account.kind,
+                            libraryName: hit.libraryName,
                             kind: .kavitaSeries(hit)
                         )
                         guard seen.insert(row.id).inserted else { continue }
@@ -865,13 +870,18 @@ final class ShelfModel {
         for account in accounts where account.kind == .audiobookshelf {
             do {
                 let libraries = try await withAbsClient(accountId: account.id) { try await $0.libraries() }
-                let label = account.accountLabel
                 for library in libraries {
                     let items = try await withAbsClient(accountId: account.id) {
                         try await $0.search(libraryId: library.id, query: query, limit: 24)
                     }
                     for item in items {
-                        let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .abs(item))
+                        let row = LibrarySearchResult(
+                            accountId: account.id,
+                            username: account.username,
+                            sourceKind: account.kind,
+                            libraryName: library.name,
+                            kind: .abs(item)
+                        )
                         guard seen.insert(row.id).inserted else { continue }
                         results.append(row)
                     }

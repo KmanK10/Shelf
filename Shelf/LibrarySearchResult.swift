@@ -10,8 +10,13 @@ struct LibrarySearchResult: Identifiable, Hashable {
     }
 
     var accountId: String
-    var accountLabel: String
+    var username: String
+    var sourceKind: SourceKind
+    var libraryName: String?
     var kind: Kind
+
+    /// Legacy combined label (`username · Kavita`) kept for older call sites.
+    var accountLabel: String { "\(username) · \(sourceKind.title)" }
 
     var id: String {
         switch kind {
@@ -47,41 +52,62 @@ struct LibrarySearchResult: Identifiable, Hashable {
         }
     }
 
-    var subtitle: String {
+    private var mediaLabel: String {
         switch kind {
         case .kavitaSeries(let hit):
-            let library = hit.libraryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !library.isEmpty {
-                return "\(accountLabel) · \(library)"
-            }
-            return accountLabel
+            return hit.format?.mediaLabel ?? "Reading"
         case .kavitaChapter(let chapter):
-            let volume = chapter.volumeTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !volume.isEmpty {
-                return "\(accountLabel) · \(volume)"
-            }
-            return accountLabel
-        case .abs(let item):
-            let author = item.author.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !author.isEmpty {
-                return "\(accountLabel) · \(author)"
-            }
-            return accountLabel
+            return chapter.resolvedFormat.mediaLabel
+        case .abs:
+            return "Audiobook"
         }
+    }
+
+    /// Live search footer: source server, then username.
+    var subtitle: String {
+        "\(sourceKind.title) · \(username)"
+    }
+
+    /// Recents footer: library (or content type), then username.
+    var recentSubtitle: String {
+        let context = libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? mediaLabel
+        return "\(context) · \(username)"
     }
 
     var recentEntry: RecentSearchEntry {
         switch kind {
         case .kavitaSeries(let hit):
-            return .kavita(accountId: accountId, accountLabel: accountLabel, hit: hit)
+            return .kavita(
+                accountId: accountId,
+                username: username,
+                sourceKind: sourceKind,
+                hit: hit,
+                libraryName: libraryName
+            )
         case .kavitaChapter(let chapter):
             return .kavitaChapter(
                 accountId: accountId,
-                accountLabel: accountLabel,
-                chapter: chapter
+                username: username,
+                sourceKind: sourceKind,
+                chapter: chapter,
+                libraryName: libraryName
             )
         case .abs(let item):
-            return .abs(accountId: accountId, accountLabel: accountLabel, item: item)
+            return .abs(
+                accountId: accountId,
+                username: username,
+                sourceKind: sourceKind,
+                item: item,
+                libraryName: libraryName
+            )
         }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

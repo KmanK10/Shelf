@@ -58,47 +58,73 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
         openedAt = try container.decode(Date.self, forKey: .openedAt)
     }
 
-    static func kavita(accountId: String, accountLabel: String, hit: SearchHit) -> RecentSearchEntry {
+    private static func accountLabel(username: String, sourceKind: SourceKind) -> String {
+        "\(username) · \(sourceKind.title)"
+    }
+
+    private static func recentSubtitle(libraryName: String?, media: String, username: String) -> String {
+        let context = libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? media
+        return "\(context) · \(username)"
+    }
+
+    static func kavita(
+        accountId: String,
+        username: String,
+        sourceKind: SourceKind,
+        hit: SearchHit,
+        libraryName: String?
+    ) -> RecentSearchEntry {
         let media = hit.format?.mediaLabel ?? "Reading"
+        let library = libraryName ?? hit.libraryName
         return RecentSearchEntry(
             id: "\(accountId):k:\(hit.seriesId)",
             accountId: accountId,
-            accountLabel: accountLabel,
+            accountLabel: accountLabel(username: username, sourceKind: sourceKind),
             kind: .kavitaSeries,
             entityId: String(hit.seriesId),
             title: hit.displayName,
-            subtitle: hit.libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? accountLabel,
+            subtitle: recentSubtitle(libraryName: library, media: media, username: username),
             badges: ["Series", media],
             openedAt: Date()
         )
     }
 
-    static func kavitaChapter(accountId: String, accountLabel: String, chapter: Chapter) -> RecentSearchEntry {
-        RecentSearchEntry(
+    static func kavitaChapter(
+        accountId: String,
+        username: String,
+        sourceKind: SourceKind,
+        chapter: Chapter,
+        libraryName: String?
+    ) -> RecentSearchEntry {
+        let media = chapter.resolvedFormat.mediaLabel
+        return RecentSearchEntry(
             id: "\(accountId):c:\(chapter.id)",
             accountId: accountId,
-            accountLabel: accountLabel,
+            accountLabel: accountLabel(username: username, sourceKind: sourceKind),
             kind: .kavitaChapter,
             entityId: String(chapter.id),
             title: chapter.displayTitle,
-            subtitle: chapter.volumeTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? accountLabel,
-            badges: [chapter.resolvedFormat.mediaLabel],
+            subtitle: recentSubtitle(libraryName: libraryName, media: media, username: username),
+            badges: [media],
             openedAt: Date()
         )
     }
 
-    static func abs(accountId: String, accountLabel: String, item: AbsLibraryItem) -> RecentSearchEntry {
-        let author = item.author.trimmingCharacters(in: .whitespacesAndNewlines)
-        return RecentSearchEntry(
+    static func abs(
+        accountId: String,
+        username: String,
+        sourceKind: SourceKind,
+        item: AbsLibraryItem,
+        libraryName: String?
+    ) -> RecentSearchEntry {
+        RecentSearchEntry(
             id: "\(accountId):a:\(item.id)",
             accountId: accountId,
-            accountLabel: accountLabel,
+            accountLabel: accountLabel(username: username, sourceKind: sourceKind),
             kind: .absItem,
             entityId: item.id,
             title: item.title,
-            subtitle: author.isEmpty ? accountLabel : author,
+            subtitle: recentSubtitle(libraryName: libraryName, media: "Audiobook", username: username),
             badges: ["Audiobook"],
             openedAt: Date()
         )

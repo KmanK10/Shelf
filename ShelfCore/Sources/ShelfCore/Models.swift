@@ -106,7 +106,7 @@ public struct Library: Decodable, Identifiable, Sendable, Equatable {
     }
 }
 
-public struct Series: Decodable, Identifiable, Sendable, Equatable {
+public struct Series: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var id: Int
     public var name: String?
     public var originalName: String?

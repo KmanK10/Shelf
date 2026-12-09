@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ShelfCore
 
 struct AudiobookDetailView: View {
@@ -103,8 +104,11 @@ struct AudiobookDetailView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Summary")
                             .font(.headline)
-                        Text(detail.summary)
+                        Text(htmlSummary(detail.summary))
                             .font(.body)
+                            .foregroundStyle(.primary)
+                            .tint(.accentColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -245,6 +249,32 @@ struct AudiobookDetailView: View {
     private func nonempty(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Audiobookshelf descriptions are often HTML; render tags instead of showing them raw.
+    private func htmlSummary(_ raw: String) -> AttributedString {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return AttributedString() }
+        guard trimmed.contains("<"),
+              let data = """
+              <meta charset="utf-8">\(trimmed)
+              """.data(using: .utf8),
+              let ns = try? NSAttributedString(
+                data: data,
+                options: [
+                    .documentType: NSAttributedString.DocumentType.html,
+                    .characterEncoding: String.Encoding.utf8.rawValue
+                ],
+                documentAttributes: nil
+              )
+        else {
+            return AttributedString(trimmed)
+        }
+        let styled = NSMutableAttributedString(attributedString: ns)
+        let range = NSRange(location: 0, length: styled.length)
+        styled.addAttribute(.font, value: UIFont.preferredFont(forTextStyle: .body), range: range)
+        styled.addAttribute(.foregroundColor, value: UIColor.label, range: range)
+        return AttributedString(styled)
     }
 
     @ViewBuilder

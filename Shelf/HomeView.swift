@@ -7,9 +7,15 @@ private struct ChapterDestination: Hashable {
     var chapter: Chapter
 }
 
+private struct AbsDestination: Hashable {
+    var accountId: String
+    var item: AbsLibraryItem
+}
+
 struct HomeView: View {
     @Environment(ShelfModel.self) private var model
     @State private var chapterDestination: ChapterDestination?
+    @State private var absDestination: AbsDestination?
     @State private var actionError: String?
 
     var body: some View {
@@ -52,6 +58,9 @@ struct HomeView: View {
             .navigationDestination(item: $chapterDestination) { route in
                 ChapterDetailView(accountId: route.accountId, series: route.series, chapter: route.chapter)
             }
+            .navigationDestination(item: $absDestination) { route in
+                AudiobookDetailView(accountId: route.accountId, item: route.item)
+            }
             .alert("Couldn’t update", isPresented: Binding(
                 get: { actionError != nil },
                 set: { if !$0 { actionError = nil } }
@@ -78,8 +87,8 @@ struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(model.sourcedListening) { entry in
-                            NavigationLink {
-                                AudiobookDetailView(accountId: entry.accountId, item: entry.item)
+                            Button {
+                                model.openAudiobook(entry.item, accountId: entry.accountId, fromStart: false)
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     AbsCoverImage(accountId: entry.accountId, itemId: entry.item.id)
@@ -99,6 +108,9 @@ struct HomeView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
+                                Button("Go to Book") {
+                                    absDestination = AbsDestination(accountId: entry.accountId, item: entry.item)
+                                }
                                 if entry.item.canResume {
                                     Button("Resume") {
                                         model.openAudiobook(entry.item, accountId: entry.accountId, fromStart: false)

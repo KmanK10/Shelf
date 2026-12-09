@@ -101,8 +101,13 @@ private struct SourceDetailView: View {
 
     @Environment(ShelfModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var server = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var didLoadFields = false
+    @State private var isSaving = false
+    @State private var errorMessage: String?
     @State private var confirmSignOut = false
-    @State private var showPassword = false
 
     private var account: StoredSession? {
         model.accounts.first(where: { $0.id == accountId }) ?? (model.session?.id == accountId ? model.session : nil)
@@ -112,43 +117,69 @@ private struct SourceDetailView: View {
         accountId == model.session?.id
     }
 
+    private var hasEdits: Bool {
+        guard let account else { return false }
+        return server.trimmingCharacters(in: .whitespacesAndNewlines) != account.serverURL
+            || username != account.username
+            || password != account.password
+    }
+
+    private var canSave: Bool {
+        hasEdits
+            && !isSaving
+            && !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
+    }
+
     var body: some View {
         Form {
             if let account {
-                Section("Account") {
+                Section {
                     LabeledContent("Source", value: account.sourceTitle)
-                    LabeledContent("Server", value: account.serverURL)
-                    LabeledContent("Username", value: account.username)
-                    HStack {
-                        Text("Password")
-                        Spacer()
-                        if showPassword {
-                            Text(account.password)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        } else {
-                            Text(String(repeating: "•", count: max(account.password.count, 8)))
-                                .foregroundStyle(.secondary)
-                        }
-                        Button(showPassword ? "Hide" : "Show") {
-                            showPassword.toggle()
-                        }
-                        .font(.subheadline)
-                    }
+                    TextField("Server", text: $server)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("Username", text: $username)
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
                     if let version = account.kavitaVersion, !version.isEmpty {
                         LabeledContent("Version", value: version)
+                    }
+                } footer: {
+                    Text("Saving checks the new server and password, then updates this source in the Keychain.")
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).foregroundStyle(.red)
                     }
                 }
 
                 Section {
+                    Button {
+                        save()
+                    } label: {
+                        if isSaving {
+                            ProgressView()
+                        } else {
+                            Text("Save Changes")
+                        }
+                    }
+                    .disabled(!canSave)
+
                     if isActive {
                         LabeledContent("Status", value: "Active")
                     } else {
                         Button("Use This Source") {
-                            Task {
-                                await model.switchAccount(id: account.id)
-                            }
+                            Task { await model.switchAccount(id: account.id) }
                         }
+                        .disabled(hasEdits)
                     }
                 }
 
@@ -163,6 +194,13 @@ private struct SourceDetailView: View {
         }
         .navigationTitle(account?.accountLabel ?? "Source")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard !didLoadFields, let account else { return }
+            server = account.serverURL
+            username = account.username
+            password = account.password
+            didLoadFields = true
+        }
         .confirmationDialog("Sign out of this source?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) {
                 model.removeAccount(id: accountId)
@@ -171,6 +209,29 @@ private struct SourceDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Shelf removes this account from the Keychain. Other saved sources stay signed in.")
+        }
+    }
+
+    private func save() {
+        errorMessage = nil
+        isSaving = true
+        Task {
+            do {
+                try await model.updateAccount(
+                    id: accountId,
+                    server: server,
+                    username: username,
+                    password: password
+                )
+                if let updated = model.accounts.first(where: { $0.id == accountId }) ?? model.session {
+                    server = updated.serverURL
+                    username = updated.username
+                    password = updated.password
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isSaving = false
         }
     }
 }

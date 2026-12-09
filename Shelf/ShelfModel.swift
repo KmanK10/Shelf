@@ -295,6 +295,53 @@ final class ShelfModel {
         reloadAccountsFromKeychain()
     }
 
+    /// Re-authenticate an existing source after the server URL or credentials change.
+    func updateAccount(
+        id: String,
+        server: String,
+        username: String,
+        password: String
+    ) async throws {
+        guard let existing = accounts.first(where: { $0.id == id })
+                ?? (session?.id == id ? session : nil) else {
+            throw KavitaError.unauthorized("That source is no longer saved.")
+        }
+        let address = try ServerAddress(userInput: server)
+        switch existing.kind {
+        case .kavita:
+            let account = try await KavitaClient.login(
+                address: address,
+                username: username,
+                password: password,
+                session: urlSession
+            )
+            try await adoptKavita(
+                account: account,
+                address: address,
+                username: username,
+                password: password,
+                deviceId: existing.deviceId,
+                existingId: existing.id
+            )
+        case .audiobookshelf:
+            let login = try await AudiobookshelfClient.login(
+                address: address,
+                username: username,
+                password: password,
+                session: urlSession
+            )
+            try adoptAudiobookshelf(
+                login: login,
+                address: address,
+                username: username,
+                password: password,
+                deviceId: existing.deviceId,
+                existingId: existing.id
+            )
+        }
+        await refreshHome()
+    }
+
     func switchAccount(id: String) async {
         guard let next = accounts.first(where: { $0.id == id }) else { return }
         do {
@@ -1194,12 +1241,14 @@ final class ShelfModel {
         address: ServerAddress,
         username: String,
         password: String,
-        deviceId: String
+        deviceId: String,
+        existingId: String? = nil
     ) throws {
         guard let token = login.user.token, !token.isEmpty else {
             throw KavitaError.unauthorized("Audiobookshelf did not return a session token.")
         }
         let stored = StoredSession(
+            id: existingId ?? UUID().uuidString,
             kind: .audiobookshelf,
             serverURL: address.display,
             username: login.user.username ?? username,

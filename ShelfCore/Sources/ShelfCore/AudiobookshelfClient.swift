@@ -33,8 +33,8 @@ public actor AudiobookshelfClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
-        let (data, _) = try await send(request, session: session)
-        return try decode(AbsLoginResponse.self, from: data)
+        let (data, _) = try await AbsHTTP.send(request, session: session)
+        return try AbsHTTP.decode(AbsLoginResponse.self, from: data)
     }
 
     public func data(from url: URL) async throws -> Data {
@@ -42,23 +42,23 @@ public actor AudiobookshelfClient {
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, _) = try await Self.send(request, session: session)
+        let (data, _) = try await AbsHTTP.send(request, session: session)
         return data
     }
 
     public func authorize() async throws -> AbsLoginResponse {
         let request = try apiRequest(path: "authorize")
         let (data, _) = try await perform(request)
-        return try Self.decode(AbsLoginResponse.self, from: data)
+        return try AbsHTTP.decode(AbsLoginResponse.self, from: data)
     }
 
     public func libraries() async throws -> [AbsLibrary] {
         let request = try apiRequest(path: "libraries")
         let (data, _) = try await perform(request)
-        if let wrapped = try? Self.decode(AbsLibrariesResponse.self, from: data) {
+        if let wrapped = try? AbsHTTP.decode(AbsLibrariesResponse.self, from: data) {
             return wrapped.libraries
         }
-        return try Self.decode([AbsLibrary].self, from: data)
+        return try AbsHTTP.decode([AbsLibrary].self, from: data)
     }
 
     public func items(in libraryId: String, page: Int = 0, limit: Int = 50) async throws -> AbsLibraryItemsPage {
@@ -72,7 +72,7 @@ public actor AudiobookshelfClient {
             ]
         )
         let (data, _) = try await perform(request)
-        return try Self.decode(AbsLibraryItemsPage.self, from: data)
+        return try AbsHTTP.decode(AbsLibraryItemsPage.self, from: data)
     }
 
     public func itemsInProgress(limit: Int = 25) async throws -> [AbsLibraryItem] {
@@ -81,17 +81,17 @@ public actor AudiobookshelfClient {
             query: [URLQueryItem(name: "limit", value: String(limit))]
         )
         let (data, response) = try await perform(request)
-        if let page = try? Self.decode(AbsLibraryItemsPage.self, from: data) {
+        if let page = try? AbsHTTP.decode(AbsLibraryItemsPage.self, from: data) {
             return page.results
         }
-        if let items = try? Self.decode([AbsLibraryItem].self, from: data) {
+        if let items = try? AbsHTTP.decode([AbsLibraryItem].self, from: data) {
             return items
         }
         // Some ABS versions wrap under `libraryItems`.
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let raw = object["libraryItems"],
            let wrapped = try? JSONSerialization.data(withJSONObject: raw) {
-            return try Self.decode([AbsLibraryItem].self, from: wrapped)
+            return try AbsHTTP.decode([AbsLibraryItem].self, from: wrapped)
         }
         throw KavitaError.decoding("Unexpected items-in-progress payload (\(response.statusCode)).")
     }
@@ -120,7 +120,7 @@ public actor AudiobookshelfClient {
         )
         let request = try apiRequest(path: "items/\(itemId)/play", method: "POST", body: body)
         let (data, _) = try await perform(request)
-        return try Self.decode(AbsPlaybackSession.self, from: data)
+        return try AbsHTTP.decode(AbsPlaybackSession.self, from: data)
     }
 
     public func syncProgress(itemId: String, currentTime: Double, duration: Double, isFinished: Bool) async throws {
@@ -205,10 +205,13 @@ public actor AudiobookshelfClient {
     }
 
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try await Self.send(request, session: session)
+        try await AbsHTTP.send(request, session: session)
     }
+}
 
-    private static func send(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
+/// Free of actor instance/static lookup issues Xcode flags on `AudiobookshelfClient.send`.
+private enum AbsHTTP {
+    static func send(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
@@ -229,7 +232,7 @@ public actor AudiobookshelfClient {
         return (data, http)
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch {

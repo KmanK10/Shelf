@@ -133,6 +133,7 @@ final class ShelfModel {
     @ObservationIgnored private let urlSession: URLSession
     @ObservationIgnored private let images = NSCache<NSURL, UIImage>()
     @ObservationIgnored private let bookPages = NSCache<NSString, NSString>()
+    @ObservationIgnored private let epubResources = NSCache<NSURL, EpubResourceSchemeHandler.CacheEntry>()
     @ObservationIgnored private var bookPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var imagePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
@@ -146,6 +147,9 @@ final class ShelfModel {
         appearance = AppAppearance(rawValue: storedAppearance) ?? .system
         allowUntrustedCertificates = allowUntrusted
         trustDelegate.allowUntrusted = allowUntrusted
+        bookPages.countLimit = 48
+        epubResources.countLimit = 256
+        images.countLimit = 64
 
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 30
@@ -235,6 +239,7 @@ final class ShelfModel {
         prefilledUsername = ""
         images.removeAllObjects()
         bookPages.removeAllObjects()
+        epubResources.removeAllObjects()
         bookPrefetchTask?.cancel()
         bookPrefetchTask = nil
         imagePrefetchTask?.cancel()
@@ -766,9 +771,60 @@ final class ShelfModel {
                 if Task.isCancelled { return }
                 let target = page + offset
                 guard target >= 0, target < count else { continue }
-                let key = "\(chapterId):\(target)" as NSString
-                if self.bookPages.object(forKey: key) != nil { continue }
-                _ = try? await self.bookPage(chapterId: chapterId, page: target)
+                let fragment = try? await self.bookPage(chapterId: chapterId, page: target)
+                if let fragment {
+                    await self.prefetchEpubResources(in: fragment)
+                }
+            }
+            // Also warm resources referenced by the page the reader is on.
+            if let current = try? await self.bookPage(chapterId: chapterId, page: page) {
+                await self.prefetchEpubResources(in: current)
+            }
+        }
+    }
+
+    func makeEpubResourceHandler() -> EpubResourceSchemeHandler {
+        EpubResourceSchemeHandler(
+            cache: epubResources,
+            transportScheme: epubScheme(),
+            loader: { [weak self] url in
+                guard let self else { throw KavitaError.unauthorized("Signed out") }
+                return try await self.loadEpubResource(url)
+            }
+        )
+    }
+
+    func loadEpubResource(_ url: URL) async throws -> (Data, String?) {
+        let data = try await withClient { try await $0.data(from: url) }
+        let mime = EpubResourceSchemeHandler.guessMIMEType(for: url)
+        return (data, mime)
+    }
+
+    private func prefetchEpubResources(in fragment: String) async {
+        let html = EpubHTML.document(from: fragment)
+        guard let regex = try? NSRegularExpression(
+            pattern: #"shelf-epub://([^"'\)\s]+)"#,
+            options: [.caseInsensitive]
+        ) else {
+            return
+        }
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        let matches = regex.matches(in: html, options: [], range: range)
+        let transport = epubScheme()
+        for match in matches {
+            if Task.isCancelled { return }
+            guard let urlRange = Range(match.range, in: html) else { continue }
+            let shelfString = String(html[urlRange])
+            guard let shelfURL = URL(string: shelfString) else { continue }
+            if epubResources.object(forKey: shelfURL as NSURL) != nil { continue }
+            guard let remote = EpubResourceSchemeHandler.remoteURL(from: shelfURL, transportScheme: transport) else {
+                continue
+            }
+            if let (data, mime) = try? await loadEpubResource(remote) {
+                epubResources.setObject(
+                    EpubResourceSchemeHandler.CacheEntry(data: data as NSData, mimeType: mime ?? "application/octet-stream"),
+                    forKey: shelfURL as NSURL
+                )
             }
         }
     }

@@ -328,9 +328,15 @@ final class KoreaderProgressTests: XCTestCase {
 final class EpubHTMLTests: XCTestCase {
     func testRewritesProtocolRelativeResourceURLs() {
         let raw = "<img src=\"//kavita.example/api/Book/1/book-resources?apiKey=abc&file=i.jpg\">"
-        let html = EpubHTML.document(from: raw, scheme: "https")
-        XCTAssertTrue(html.contains("src=\"https://kavita.example/api/Book/1/book-resources?apiKey=abc&file=i.jpg\""))
+        let html = EpubHTML.document(from: raw)
+        XCTAssertTrue(html.contains("src=\"shelf-epub://kavita.example/api/Book/1/book-resources?apiKey=abc&file=i.jpg\""))
         XCTAssertTrue(html.contains("class=\"book-content\""))
+    }
+
+    func testRewritesAbsoluteBookResourceURLs() {
+        let raw = "<img src=\"https://kavita.example/api/Book/1/book-resources?apiKey=abc&file=i.jpg\">"
+        let html = EpubHTML.rewriteBookResourceURLs(raw)
+        XCTAssertEqual(html, "<img src=\"shelf-epub://kavita.example/api/Book/1/book-resources?apiKey=abc&file=i.jpg\">")
     }
 }
 

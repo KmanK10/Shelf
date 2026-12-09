@@ -9,6 +9,7 @@ struct ComicReaderView: View {
 
     @Environment(ShelfModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var currentPage: Int
     @State private var showsChrome = true
     @State private var saveTask: Task<Void, Never>?
@@ -16,6 +17,18 @@ struct ComicReaderView: View {
     @State private var fit = PageFit.page
     @State private var fitToken = 0
     @State private var textZoom = 1.0
+
+    private var usesDarkPage: Bool {
+        switch model.appearance {
+        case .light: return false
+        case .dark: return true
+        case .system: return colorScheme == .dark
+        }
+    }
+
+    private var pageBackground: Color {
+        usesDarkPage ? Color(white: 0.07) : Color(white: 0.94)
+    }
 
     init(launch: ReaderLaunch, startPage: Int, onAdvance: @escaping (ReaderLaunch) -> Void) {
         self.launch = launch
@@ -50,6 +63,7 @@ struct ComicReaderView: View {
                 fit: fit,
                 fitToken: fitToken,
                 rightToLeft: model.readingDirection == .rightToLeft,
+                usesDarkPage: usesDarkPage,
                 loadImage: { page in
                     await model.pageImage(
                         chapterId: launch.chapterId,
@@ -64,10 +78,9 @@ struct ComicReaderView: View {
                 onToggleChrome: { showsChrome.toggle() }
             )
             .ignoresSafeArea()
-            .id("\(model.readingDirection)")
+            .id("\(model.readingDirection)-\(usesDarkPage)")
         }
-        .background(Color.black.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background(pageBackground.ignoresSafeArea())
         .statusBarHidden(!showsChrome)
         .onChange(of: currentPage) { _, _ in
             didChangePage = true
@@ -149,6 +162,7 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
     var fit: PageFit
     var fitToken: Int
     var rightToLeft: Bool
+    var usesDarkPage: Bool
     var loadImage: (Int) async -> UIImage?
     var onPageChange: (Int) -> Void
     var onToggleChrome: () -> Void
@@ -159,6 +173,7 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
         controller.fit = fit
+        controller.usesDarkPage = usesDarkPage
         context.coordinator.fitToken = fitToken
         return controller
     }
@@ -167,6 +182,7 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.loadImage = loadImage
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
+        controller.usesDarkPage = usesDarkPage
         if controller.fit != fit || context.coordinator.fitToken != fitToken {
             context.coordinator.fitToken = fitToken
             controller.resetFit(fit)
@@ -189,6 +205,9 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
     var onPageChange: ((Int) -> Void)?
     var onToggleChrome: (() -> Void)?
     var fit: PageFit = .page
+    var usesDarkPage = true {
+        didSet { applyBackground() }
+    }
 
     private let pageViewController: UIPageViewController
 
@@ -207,7 +226,7 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        applyBackground()
         pageViewController.dataSource = self
         pageViewController.delegate = self
         pageViewController.view.semanticContentAttribute = rightToLeft ? .forceRightToLeft : .forceLeftToRight
@@ -274,19 +293,42 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
         }
     }
 
+    private func applyBackground() {
+        let color: UIColor = usesDarkPage ? UIColor(white: 0.07, alpha: 1) : UIColor(white: 0.94, alpha: 1)
+        view.backgroundColor = color
+        pageViewController.view.backgroundColor = color
+        for case let page as ZoomPageController in pageViewController.viewControllers ?? [] {
+            page.usesDarkPage = usesDarkPage
+        }
+    }
+
     private func makePage(_ index: Int) -> ZoomPageController {
         let page = ZoomPageController(index: index)
         page.fit = fit
+        page.usesDarkPage = usesDarkPage
         page.loadImage = { [weak self] in
             await self?.loadImage?(index)
         }
-        page.onZoomed = { [weak self] zoomed in
-            self?.setPagingEnabled(!zoomed)
+        page.onNeedsExclusivePan = { [weak self] exclusive in
+            self?.setPagingEnabled(!exclusive)
+        }
+        page.onVisualPageSwipe = { [weak self] swipeLeft in
+            self?.turnPage(from: index, swipeLeft: swipeLeft)
         }
         page.onSingleTap = { [weak self] in
             self?.onToggleChrome?()
         }
         return page
+    }
+
+    private func turnPage(from index: Int, swipeLeft: Bool) {
+        let delta = rightToLeft ? (swipeLeft ? -1 : 1) : (swipeLeft ? 1 : -1)
+        let next = index + delta
+        guard next >= 0, next < pageCount else { return }
+        let direction: UIPageViewController.NavigationDirection = delta > 0 ? .forward : .reverse
+        let page = makePage(next)
+        pageViewController.setViewControllers([page], direction: direction, animated: true)
+        onPageChange?(next)
     }
 }
 
@@ -294,8 +336,14 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     let index: Int
     var fit: PageFit = .page
     var loadImage: (() async -> UIImage?)?
-    var onZoomed: ((Bool) -> Void)?
+    /// When true, the page view controller should not steal horizontal pans.
+    var onNeedsExclusivePan: ((Bool) -> Void)?
+    /// `true` means the finger moved left (next page in LTR).
+    var onVisualPageSwipe: ((Bool) -> Void)?
     var onSingleTap: (() -> Void)?
+    var usesDarkPage = true {
+        didSet { applyBackground() }
+    }
 
     private let scrollView = UIScrollView()
     private let imageView = UIImageView()
@@ -304,6 +352,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     private var isZooming = false
     private var laidOutSize: CGSize = .zero
     private var pendingFitReset = false
+    private var displaySize: CGSize = .zero
 
     init(index: Int) {
         self.index = index
@@ -314,18 +363,18 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        applyBackground()
         scrollView.delegate = self
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
-        scrollView.backgroundColor = .black
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.bouncesZoom = true
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
         // Image is sized to the current fit at zoomScale 1; pinch zooms from there.
         imageView.contentMode = .scaleToFill
         view.addSubview(scrollView)
         scrollView.addSubview(imageView)
-        spinner.color = .white
         spinner.hidesWhenStopped = true
         view.addSubview(spinner)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -338,6 +387,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
+        applyBackground()
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -385,11 +435,10 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        centerImage()
+        updateContentInsets()
         let zoomed = scrollView.zoomScale > 1.04
         userZoomed = zoomed
-        updateScrollEnabled()
-        onZoomed?(zoomed)
+        updatePanMode()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -400,9 +449,46 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             scrollView.setZoomScale(1, animated: true)
             userZoomed = false
         }
-        updateScrollEnabled()
-        centerImage()
-        onZoomed?(userZoomed)
+        updateContentInsets()
+        updatePanMode()
+    }
+
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        let absVelocity = abs(velocity.x)
+        guard absVelocity > 0.2 else { return }
+
+        let inset = scrollView.adjustedContentInset
+        let minX = -inset.left
+        let maxX = max(scrollView.contentSize.width - scrollView.bounds.width + inset.right, minX)
+        let atLeft = scrollView.contentOffset.x <= minX + 2
+        let atRight = scrollView.contentOffset.x >= maxX - 2
+        let overflowsHorizontally = scrollView.contentSize.width > scrollView.bounds.width + 1
+        let browsingFitOverflow = overflowsHorizontally && scrollView.zoomScale <= 1.08 && !userZoomed
+
+        // Fit height (and any overflow at default zoom): fast swipe turns the page,
+        // slower drag pans the artwork.
+        if browsingFitOverflow {
+            if absVelocity >= 1.05 {
+                targetContentOffset.pointee = scrollView.contentOffset
+                onVisualPageSwipe?(velocity.x < 0)
+            }
+            return
+        }
+
+        // Manually zoomed: allow a page turn once the finger reaches the edge.
+        if userZoomed || scrollView.zoomScale > 1.04 {
+            if velocity.x < -0.35 && atRight {
+                targetContentOffset.pointee = scrollView.contentOffset
+                onVisualPageSwipe?(true)
+            } else if velocity.x > 0.35 && atLeft {
+                targetContentOffset.pointee = scrollView.contentOffset
+                onVisualPageSwipe?(false)
+            }
+        }
     }
 
     @objc private func handleSingleTap() {
@@ -414,11 +500,11 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         if userZoomed || scrollView.zoomScale > 1.08 {
             userZoomed = false
             scrollView.setZoomScale(1, animated: true)
-            onZoomed?(false)
+            updatePanMode()
             return
         }
         userZoomed = true
-        onZoomed?(true)
+        updatePanMode()
         let point = recognizer.location(in: imageView)
         let target: CGFloat = 2.5
         let size = CGSize(width: scrollView.bounds.width / target, height: scrollView.bounds.height / target)
@@ -461,7 +547,7 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             return
         }
 
-        let displaySize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        displaySize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
         let shouldReset = resetZoom || pendingFitReset || !userZoomed
 
         // Reset zoom before changing the zoomable view’s frame.
@@ -470,44 +556,47 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         if shouldReset {
             userZoomed = false
             scrollView.zoomScale = 1
-            onZoomed?(false)
         }
 
+        // Keep the image at the content origin and center with insets. Moving
+        // imageView.center caused the first pinch to "fill" letterbox margins.
         imageView.frame = CGRect(origin: .zero, size: displaySize)
         scrollView.contentSize = displaySize
         if shouldReset || scrollView.zoomScale < 1 {
             scrollView.zoomScale = 1
         }
         pendingFitReset = false
-        updateScrollEnabled()
-        centerImage()
+        updateContentInsets()
+        updatePanMode()
     }
 
-    /// At the default fit, prefer page turns over panning. Fit height especially
-    /// makes the page wider than the screen; allowing horizontal pan there steals
-    /// fast left/right swipes from the page controller.
-    private func updateScrollEnabled() {
-        if userZoomed || scrollView.zoomScale > 1.04 {
-            scrollView.isScrollEnabled = true
-            scrollView.isDirectionalLockEnabled = true
-            return
-        }
-        switch fit {
-        case .page, .height:
-            scrollView.isScrollEnabled = false
-        case .width:
-            // Tall pages still need vertical scrolling at Fit width.
-            scrollView.isScrollEnabled = scrollView.contentSize.height > scrollView.bounds.height + 1
-            scrollView.isDirectionalLockEnabled = true
-        }
+    private func updateContentInsets() {
+        let bounds = scrollView.bounds.size
+        let width = scrollView.contentSize.width
+        let height = scrollView.contentSize.height
+        let insetX = max((bounds.width - width) * 0.5, 0)
+        let insetY = max((bounds.height - height) * 0.5, 0)
+        scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
     }
 
-    private func centerImage() {
-        let offsetX = max((scrollView.bounds.width - scrollView.contentSize.width) * 0.5, 0)
-        let offsetY = max((scrollView.bounds.height - scrollView.contentSize.height) * 0.5, 0)
-        imageView.center = CGPoint(
-            x: scrollView.contentSize.width * 0.5 + offsetX,
-            y: scrollView.contentSize.height * 0.5 + offsetY
-        )
+    /// Prefer page-controller swipes only when the page fully fits. Otherwise the
+    /// scroll view owns pans (Fit height overflow or a manual pinch), and page
+    /// turns come from velocity / edge gestures.
+    private func updatePanMode() {
+        let overflowsX = scrollView.contentSize.width > scrollView.bounds.width + 1
+        let overflowsY = scrollView.contentSize.height > scrollView.bounds.height + 1
+        let zoomed = userZoomed || scrollView.zoomScale > 1.04
+        let exclusivePan = zoomed || overflowsX || (fit == .width && overflowsY)
+
+        scrollView.isScrollEnabled = exclusivePan
+        scrollView.isDirectionalLockEnabled = exclusivePan
+        onNeedsExclusivePan?(exclusivePan)
+    }
+
+    private func applyBackground() {
+        let color: UIColor = usesDarkPage ? UIColor(white: 0.07, alpha: 1) : UIColor(white: 0.94, alpha: 1)
+        view.backgroundColor = color
+        scrollView.backgroundColor = color
+        spinner.color = usesDarkPage ? .white : .darkGray
     }
 }

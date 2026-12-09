@@ -27,6 +27,9 @@ struct EpubReaderView: View {
     @State private var textZoom = 1.0
     @State private var fitToken = 0
     @State private var loadGeneration = 0
+    @State private var pageHistory: [Int] = []
+    @State private var webCanGoBack = false
+    @State private var webBackToken = 0
 
     private var usesDarkPage: Bool {
         switch model.appearance {
@@ -56,6 +59,8 @@ struct EpubReaderView: View {
             textZoom: $textZoom,
             onResetFit: { fitToken += 1 },
             chromeVisible: showsChrome,
+            canGoBack: webCanGoBack || !pageHistory.isEmpty,
+            onBack: goBack,
             onClose: close,
             onPreviousChapter: { Task { await moveChapter(forward: false) } },
             onNextChapter: { Task { await moveChapter(forward: true) } },
@@ -82,14 +87,17 @@ struct EpubReaderView: View {
                             pageZoom: textZoom,
                             fitToken: fitToken,
                             usesDarkPage: usesDarkPage,
+                            resourceHandler: model.makeEpubResourceHandler(),
+                            goBackToken: webBackToken,
                             onToggleChrome: { showsChrome.toggle() },
                             onSwipePage: { forward in
                                 turnPage(forward: forward)
+                            },
+                            onCanGoBackChange: { webCanGoBack = $0 },
+                            onJump: { page in
+                                jumpToPage(page)
                             }
-                        ) { page in
-                            guard page != currentPage, page >= 0, page < max(launch.pageCount, 1) else { return }
-                            currentPage = page
-                        }
+                        )
                     }
                 }
                 .padding(.top, topPad)
@@ -109,8 +117,7 @@ struct EpubReaderView: View {
                 List(flattenedChapters, id: \.id) { item in
                     Button(item.title) {
                         showsTOC = false
-                        guard item.page != currentPage else { return }
-                        currentPage = item.page
+                        jumpToPage(item.page)
                     }
                 }
                 .navigationTitle("Contents")
@@ -140,6 +147,24 @@ struct EpubReaderView: View {
         let next = forward ? currentPage + 1 : currentPage - 1
         guard next >= 0, next < max(launch.pageCount, 1) else { return }
         currentPage = next
+    }
+
+    private func jumpToPage(_ page: Int) {
+        guard page != currentPage, page >= 0, page < max(launch.pageCount, 1) else { return }
+        pageHistory.append(currentPage)
+        currentPage = page
+        showsChrome = true
+    }
+
+    private func goBack() {
+        if webCanGoBack {
+            // Prefer in-page / hyperlink history inside the web view.
+            webBackToken += 1
+            return
+        }
+        guard let previous = pageHistory.popLast() else { return }
+        currentPage = previous
+        showsChrome = true
     }
 
     private func openChapter(_ chapter: Chapter, page: Int?) {
@@ -178,7 +203,7 @@ struct EpubReaderView: View {
                 // Serve from memory when prefetched so swipes feel like a download.
                 let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
                 guard generation == loadGeneration else { return }
-                html = EpubHTML.document(from: fragment, scheme: model.epubScheme())
+                html = EpubHTML.document(from: fragment)
                 htmlBaseURL = nil
                 localFileURL = nil
                 localRootURL = nil
@@ -272,12 +297,20 @@ struct EpubWebView: UIViewRepresentable {
     var pageZoom: Double
     var fitToken: Int
     var usesDarkPage: Bool
+    var resourceHandler: EpubResourceSchemeHandler
+    var goBackToken: Int
     var onToggleChrome: () -> Void
     var onSwipePage: (Bool) -> Void
+    var onCanGoBackChange: (Bool) -> Void
     var onJump: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onJump: onJump, onToggleChrome: onToggleChrome, onSwipePage: onSwipePage)
+        Coordinator(
+            onJump: onJump,
+            onToggleChrome: onToggleChrome,
+            onSwipePage: onSwipePage,
+            onCanGoBackChange: onCanGoBackChange
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -288,6 +321,7 @@ struct EpubWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = content
         configuration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        configuration.setURLSchemeHandler(resourceHandler, forURLScheme: EpubResourceSchemeHandler.scheme)
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.isOpaque = true
         applyPageColors(to: webView)
@@ -296,8 +330,10 @@ struct EpubWebView: UIViewRepresentable {
         webView.scrollView.minimumZoomScale = 1
         webView.scrollView.maximumZoomScale = 3
         webView.scrollView.bouncesZoom = true
+        context.coordinator.webView = webView
         context.coordinator.anchor = scrollAnchor
         context.coordinator.fitToken = fitToken
+        context.coordinator.goBackToken = goBackToken
         context.coordinator.usesDarkPage = usesDarkPage
         context.coordinator.attachGestures(to: webView)
         return webView
@@ -313,17 +349,26 @@ struct EpubWebView: UIViewRepresentable {
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "shelf")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "shelfChrome")
+        coordinator.webView = nil
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onJump = onJump
         context.coordinator.onToggleChrome = onToggleChrome
         context.coordinator.onSwipePage = onSwipePage
+        context.coordinator.onCanGoBackChange = onCanGoBackChange
         context.coordinator.anchor = scrollAnchor
+        context.coordinator.webView = webView
         let themeChanged = context.coordinator.usesDarkPage != usesDarkPage
         context.coordinator.usesDarkPage = usesDarkPage
         applyPageColors(to: webView)
         webView.pageZoom = CGFloat(pageZoom)
+        if context.coordinator.goBackToken != goBackToken {
+            context.coordinator.goBackToken = goBackToken
+            if webView.canGoBack {
+                webView.goBack()
+            }
+        }
         if context.coordinator.fitToken != fitToken {
             context.coordinator.fitToken = fitToken
             webView.pageZoom = 1
@@ -337,14 +382,20 @@ struct EpubWebView: UIViewRepresentable {
 
         if let localFileURL, let localRootURL {
             let key = "file:\(localFileURL.path)"
-            guard context.coordinator.rendered != key else { return }
+            guard context.coordinator.rendered != key else {
+                context.coordinator.publishCanGoBack(webView.canGoBack)
+                return
+            }
             context.coordinator.rendered = key
             webView.loadFileURL(localFileURL, allowingReadAccessTo: localRootURL)
             return
         }
 
         let renderedKey = "html:\(html)|\(baseURL?.absoluteString ?? "")|\(usesDarkPage)"
-        guard context.coordinator.rendered != renderedKey else { return }
+        guard context.coordinator.rendered != renderedKey else {
+            context.coordinator.publishCanGoBack(webView.canGoBack)
+            return
+        }
         context.coordinator.rendered = renderedKey
         webView.loadHTMLString(html, baseURL: baseURL)
     }
@@ -384,15 +435,28 @@ struct EpubWebView: UIViewRepresentable {
         var onJump: (Int) -> Void
         var onToggleChrome: () -> Void
         var onSwipePage: (Bool) -> Void
+        var onCanGoBackChange: (Bool) -> Void
+        weak var webView: WKWebView?
         var rendered = ""
         var anchor: String?
         var fitToken = 0
+        var goBackToken = 0
         var usesDarkPage = false
 
-        init(onJump: @escaping (Int) -> Void, onToggleChrome: @escaping () -> Void, onSwipePage: @escaping (Bool) -> Void) {
+        init(
+            onJump: @escaping (Int) -> Void,
+            onToggleChrome: @escaping () -> Void,
+            onSwipePage: @escaping (Bool) -> Void,
+            onCanGoBackChange: @escaping (Bool) -> Void
+        ) {
             self.onJump = onJump
             self.onToggleChrome = onToggleChrome
             self.onSwipePage = onSwipePage
+            self.onCanGoBackChange = onCanGoBackChange
+        }
+
+        func publishCanGoBack(_ value: Bool) {
+            onCanGoBackChange(value)
         }
 
         func applyTheme(to webView: WKWebView) {
@@ -466,6 +530,7 @@ struct EpubWebView: UIViewRepresentable {
             webView.scrollView.minimumZoomScale = 1
             webView.scrollView.maximumZoomScale = 3
             applyTheme(to: webView)
+            publishCanGoBack(webView.canGoBack)
             guard let anchor, !anchor.isEmpty else { return }
             let escaped = anchor
                 .replacingOccurrences(of: "\\", with: "\\\\")
@@ -473,16 +538,35 @@ struct EpubWebView: UIViewRepresentable {
             webView.evaluateJavaScript("shelfScrollTo('\(escaped)')", completionHandler: nil)
         }
 
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            publishCanGoBack(webView.canGoBack)
+        }
+
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            if navigationAction.navigationType == .linkActivated {
+            guard navigationAction.navigationType == .linkActivated else {
+                decisionHandler(.allow)
+                return
+            }
+            guard let url = navigationAction.request.url else {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.allow)
+            let scheme = url.scheme?.lowercased() ?? ""
+            // In-book resources, fragments, and local files can navigate (Back undoes them).
+            if scheme == EpubResourceSchemeHandler.scheme
+                || scheme == "file"
+                || scheme == "about"
+                || url.fragment != nil
+                || url.path.contains("/book-resources")
+            {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
         }
     }
 }

@@ -30,6 +30,8 @@ struct ReaderFrame<Content: View>: View {
     @Binding var textZoom: Double
     var onResetFit: () -> Void
     var chromeVisible: Bool
+    var canGoBack: Bool = false
+    var onBack: (() -> Void)? = nil
     var onClose: () -> Void
     var onPreviousChapter: () -> Void
     var onNextChapter: () -> Void
@@ -102,6 +104,14 @@ struct ReaderFrame<Content: View>: View {
                     .frame(width: 36, height: 36)
             }
             .accessibilityLabel("Close")
+            if canGoBack, let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.backward")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("Back")
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(launch.title)
                     .font(.headline)
@@ -154,12 +164,15 @@ struct ReaderFrame<Content: View>: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
+        // Keep controls clear of the notch in landscape; material still spans edge-to-edge.
         .safeAreaPadding(.top)
+        .safeAreaPadding(.horizontal)
         .background {
             Rectangle()
                 .fill(.ultraThinMaterial)
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea(edges: [.top, .leading, .trailing])
         }
+        .ignoresSafeArea(edges: [.leading, .trailing])
     }
 
     private var bottomBar: some View {
@@ -228,11 +241,13 @@ struct ReaderFrame<Content: View>: View {
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         .safeAreaPadding(.bottom)
+        .safeAreaPadding(.horizontal)
         .background {
             Rectangle()
                 .fill(.ultraThinMaterial)
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea(edges: [.bottom, .leading, .trailing])
         }
+        .ignoresSafeArea(edges: [.leading, .trailing])
     }
 
     private func toggleBookmark() {

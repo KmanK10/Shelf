@@ -4,10 +4,14 @@ import Foundation
 ///
 /// Kavita returns a scoped fragment and rewrites images to protocol-relative
 /// `/api/Book/{chapterId}/book-resources?apiKey=…` URLs. A web view loaded from
-/// a string has no scheme for those URLs, so Shelf pins them to the server scheme.
+/// a string has no scheme for those URLs, so Shelf pins them to a custom
+/// `shelf-epub` scheme that the app serves through a session-cached handler.
 public enum EpubHTML {
-    public static func document(from fragment: String, scheme: String) -> String {
-        let rewritten = rewriteProtocolRelativeURLs(fragment, scheme: scheme)
+    public static let resourceScheme = "shelf-epub"
+
+    public static func document(from fragment: String, scheme: String = resourceScheme) -> String {
+        var rewritten = rewriteProtocolRelativeURLs(fragment, scheme: scheme)
+        rewritten = rewriteBookResourceURLs(rewritten, toScheme: scheme)
         return """
         <!DOCTYPE html>
         <html>
@@ -47,5 +51,22 @@ public enum EpubHTML {
             result = result.replacingOccurrences(of: needle, with: replacement)
         }
         return result
+    }
+
+    /// Absolute `http(s)://…/book-resources…` URLs rewritten onto the cached custom scheme.
+    public static func rewriteBookResourceURLs(_ html: String, toScheme scheme: String = resourceScheme) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(https?)://([^"'\)\s]+/book-resources\?[^"'\)\s]*)"#,
+            options: [.caseInsensitive]
+        ) else {
+            return html
+        }
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        return regex.stringByReplacingMatches(
+            in: html,
+            options: [],
+            range: range,
+            withTemplate: "\(scheme)://$2"
+        )
     }
 }

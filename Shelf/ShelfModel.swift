@@ -798,15 +798,64 @@ final class ShelfModel {
             do {
                 let group = try await withClient(accountId: account.id) { try await $0.search(query: query) }
                 let label = account.accountLabel
-                for hit in group.series ?? [] {
-                    let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .kavitaSeries(hit))
+                let chapters = group.chapters ?? []
+                let seriesHits = group.series ?? []
+
+                // Prefer chapter/work rows. Resolve parent series so one-off folders
+                // already covered by a chapter hit are not listed again as Series.
+                var seriesCoveredByChapter = Set<Int>()
+                if !chapters.isEmpty, !seriesHits.isEmpty {
+                    for chapter in chapters {
+                        if let parent = try? await withClient(accountId: account.id, {
+                            try await $0.seriesForChapter(chapterId: chapter.id)
+                        }) {
+                            seriesCoveredByChapter.insert(parent.id)
+                        }
+                    }
+                }
+
+                for chapter in chapters {
+                    let row = LibrarySearchResult(
+                        accountId: account.id,
+                        accountLabel: label,
+                        kind: .kavitaChapter(chapter)
+                    )
                     guard seen.insert(row.id).inserted else { continue }
                     results.append(row)
                 }
-                for chapter in group.chapters ?? [] {
-                    let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .kavitaChapter(chapter))
-                    guard seen.insert(row.id).inserted else { continue }
-                    results.append(row)
+
+                for hit in seriesHits {
+                    if seriesCoveredByChapter.contains(hit.seriesId) {
+                        continue
+                    }
+                    if !hit.looksLikeSeries {
+                        // Collapse single-item Kavita folders into the work itself.
+                        if let chapter = try? await withClient(accountId: account.id, {
+                            try await $0.continuePoint(seriesId: hit.seriesId)
+                        }) {
+                            let preferred = Self.chapterPreferringTitle(
+                                chapter,
+                                fallbackTitle: hit.displayName,
+                                fallbackFormat: hit.format
+                            )
+                            let row = LibrarySearchResult(
+                                accountId: account.id,
+                                accountLabel: label,
+                                kind: .kavitaChapter(preferred)
+                            )
+                            guard seen.insert(row.id).inserted else { continue }
+                            results.append(row)
+                            continue
+                        }
+                    } else {
+                        let row = LibrarySearchResult(
+                            accountId: account.id,
+                            accountLabel: label,
+                            kind: .kavitaSeries(hit)
+                        )
+                        guard seen.insert(row.id).inserted else { continue }
+                        results.append(row)
+                    }
                 }
             } catch {
                 errors.append("\(account.accountLabel): \(error.localizedDescription)")
@@ -836,6 +885,67 @@ final class ShelfModel {
             throw KavitaError.transport(first)
         }
         return results
+    }
+
+    /// Prefer a friendly title (series name) when Kavita's chapter title is empty/generic.
+    private static func chapterPreferringTitle(
+        _ chapter: Chapter,
+        fallbackTitle: String?,
+        fallbackFormat: MangaFormat? = nil
+    ) -> Chapter {
+        let current = chapter.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let looksGeneric = current.isEmpty
+            || current == "Chapter"
+            || current.hasPrefix("Chapter ")
+            || current.hasPrefix("Special")
+        let titleName: String? = {
+            guard looksGeneric, !fallback.isEmpty, fallback.caseInsensitiveCompare(current) != .orderedSame else {
+                return chapter.titleName
+            }
+            return fallback
+        }()
+        let files: [MangaFile]? = {
+            if chapter.resolvedFormat != .unknown { return chapter.files }
+            guard let fallbackFormat, fallbackFormat != .unknown else { return chapter.files }
+            if var existing = chapter.files, let first = existing.first {
+                existing[0] = MangaFile(
+                    id: first.id,
+                    pages: first.pages,
+                    format: fallbackFormat,
+                    koreaderHash: first.koreaderHash
+                )
+                return existing
+            }
+            return [MangaFile(id: chapter.id, pages: chapter.pages, format: fallbackFormat)]
+        }()
+        guard titleName != chapter.titleName || files != chapter.files else {
+            return chapter
+        }
+        return Chapter(
+            id: chapter.id,
+            number: chapter.number,
+            title: chapter.title,
+            titleName: titleName,
+            pages: chapter.pages,
+            pagesRead: chapter.pagesRead,
+            isSpecial: chapter.isSpecial,
+            volumeId: chapter.volumeId,
+            files: files,
+            minNumber: chapter.minNumber,
+            range: chapter.range,
+            summary: chapter.summary,
+            releaseDate: chapter.releaseDate,
+            isbn: chapter.isbn,
+            language: chapter.language,
+            ageRating: chapter.ageRating,
+            publicationStatus: chapter.publicationStatus,
+            writers: chapter.writers,
+            publishers: chapter.publishers,
+            genres: chapter.genres,
+            tags: chapter.tags,
+            volumeTitle: chapter.volumeTitle
+        )
     }
 
     func recordSearchOpen(_ entry: RecentSearchEntry) {

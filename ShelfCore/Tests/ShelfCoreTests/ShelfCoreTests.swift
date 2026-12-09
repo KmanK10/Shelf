@@ -174,7 +174,14 @@ final class DecodingTests: XCTestCase {
         { "seriesId": 5, "name": "Standalone", "format": 3, "volumeCount": 1, "chapterCount": 1 }
         """.data(using: .utf8)!)
         XCTAssertFalse(singleWork.looksLikeSeries)
+        XCTAssertTrue(singleWork.isOneOffWork)
         XCTAssertEqual(singleWork.format?.mediaLabel, "Book")
+
+        let multi = try JSONDecoder().decode(SearchHit.self, from: """
+        { "seriesId": 6, "name": "Run", "format": 1, "volumeCount": 1, "chapterCount": 12 }
+        """.data(using: .utf8)!)
+        XCTAssertTrue(multi.looksLikeSeries)
+        XCTAssertFalse(multi.isOneOffWork)
     }
 
     func testUnknownFormatDoesNotFailDecode() throws {

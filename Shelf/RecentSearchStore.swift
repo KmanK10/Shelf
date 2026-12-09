@@ -59,7 +59,6 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
     }
 
     static func kavita(accountId: String, accountLabel: String, hit: SearchHit) -> RecentSearchEntry {
-        let grouping = hit.looksLikeSeries ? "Series" : "Work"
         let media = hit.format?.mediaLabel ?? "Reading"
         return RecentSearchEntry(
             id: "\(accountId):k:\(hit.seriesId)",
@@ -70,7 +69,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             title: hit.displayName,
             subtitle: hit.libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
                 ?? accountLabel,
-            badges: [grouping, media],
+            badges: ["Series", media],
             openedAt: Date()
         )
     }
@@ -85,7 +84,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             title: chapter.displayTitle,
             subtitle: chapter.volumeTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
                 ?? accountLabel,
-            badges: ["Work", chapter.resolvedFormat.mediaLabel],
+            badges: [chapter.resolvedFormat.mediaLabel],
             openedAt: Date()
         )
     }
@@ -100,7 +99,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             entityId: item.id,
             title: item.title,
             subtitle: author.isEmpty ? accountLabel : author,
-            badges: ["Work", "Audiobook"],
+            badges: ["Audiobook"],
             openedAt: Date()
         )
     }

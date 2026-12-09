@@ -424,15 +424,21 @@ public struct SearchHit: Decodable, Identifiable, Sendable, Equatable, Hashable 
         return "Untitled"
     }
 
-    /// Kavita models even single books as series. Prefer count fields when present;
-    /// otherwise treat Search series hits as a Series (chapters are labeled Work separately).
+    /// True multi-item series. One volume/chapter (or a lone chapter under a loose-leaf volume)
+    /// is treated as an individual work in search.
     public var looksLikeSeries: Bool {
-        let volumes = volumeCount
-        let chapters = chapterCount
-        if volumes == nil && chapters == nil {
+        let chapters = chapterCount ?? 0
+        let volumes = volumeCount ?? 0
+        if chapterCount == nil && volumeCount == nil {
+            // Older payloads without counts: assume series until search collapses one-offs.
             return true
         }
-        return (volumes ?? 0) > 1 || (chapters ?? 0) > 1
+        return chapters > 1 || volumes > 1
+    }
+
+    /// Single-book / single-comic Kavita “series” folder.
+    public var isOneOffWork: Bool {
+        !looksLikeSeries && (chapterCount != nil || volumeCount != nil)
     }
 }
 

@@ -35,16 +35,15 @@ struct LibrarySearchResult: Identifiable, Hashable {
         }
     }
 
-    /// Short chips: grouping (Series/Work) + media type (Comic/Book/Audiobook).
+    /// Chips: "Series" for multi-item Kavita series; otherwise just the media type.
     var badges: [String] {
         switch kind {
         case .kavitaSeries(let hit):
-            let grouping = hit.looksLikeSeries ? "Series" : "Work"
-            return [grouping, hit.format?.mediaLabel ?? "Reading"]
+            return ["Series", hit.format?.mediaLabel ?? "Reading"]
         case .kavitaChapter(let chapter):
-            return ["Work", chapter.resolvedFormat.mediaLabel]
+            return [chapter.resolvedFormat.mediaLabel]
         case .abs:
-            return ["Work", "Audiobook"]
+            return ["Audiobook"]
         }
     }
 

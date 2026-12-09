@@ -52,27 +52,9 @@ struct LibrarySearchResult: Identifiable, Hashable {
         }
     }
 
-    private var mediaLabel: String {
-        switch kind {
-        case .kavitaSeries(let hit):
-            return hit.format?.mediaLabel ?? "Reading"
-        case .kavitaChapter(let chapter):
-            return chapter.resolvedFormat.mediaLabel
-        case .abs:
-            return "Audiobook"
-        }
-    }
-
-    /// Live search footer: source server, then username.
+    /// Search / recents footer: source server, then username.
     var subtitle: String {
         "\(sourceKind.title) · \(username)"
-    }
-
-    /// Recents footer: library (or content type), then username.
-    var recentSubtitle: String {
-        let context = libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? mediaLabel
-        return "\(context) · \(username)"
     }
 
     var recentEntry: RecentSearchEntry {
@@ -82,32 +64,22 @@ struct LibrarySearchResult: Identifiable, Hashable {
                 accountId: accountId,
                 username: username,
                 sourceKind: sourceKind,
-                hit: hit,
-                libraryName: libraryName
+                hit: hit
             )
         case .kavitaChapter(let chapter):
             return .kavitaChapter(
                 accountId: accountId,
                 username: username,
                 sourceKind: sourceKind,
-                chapter: chapter,
-                libraryName: libraryName
+                chapter: chapter
             )
         case .abs(let item):
             return .abs(
                 accountId: accountId,
                 username: username,
                 sourceKind: sourceKind,
-                item: item,
-                libraryName: libraryName
+                item: item
             )
         }
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

@@ -90,7 +90,7 @@ struct HomeView: View {
                             ListeningCard(
                                 accountId: entry.accountId,
                                 item: entry.item,
-                                accountLabel: entry.accountLabel,
+                                caption: entry.cardCaption,
                                 progressFraction: model.continueListeningProgressFraction(for: entry)
                             ) {
                                 model.openAudiobook(entry.item, accountId: entry.accountId, fromStart: false)
@@ -140,7 +140,7 @@ struct HomeView: View {
                         ForEach(model.sourcedOnDeck) { entry in
                             OnDeckCard(
                                 series: entry.series,
-                                accountLabel: entry.accountLabel,
+                                caption: entry.cardCaption,
                                 accountId: entry.accountId,
                                 progressFraction: model.continueProgressFraction(for: entry)
                             ) {
@@ -331,7 +331,7 @@ struct HomeView: View {
 
 private struct OnDeckCard<Menu: View>: View {
     var series: Series
-    var accountLabel: String
+    var caption: String
     var accountId: String
     var progressFraction: Double?
     var onTap: () -> Void
@@ -353,7 +353,7 @@ private struct OnDeckCard<Menu: View>: View {
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .frame(width: 112, alignment: .leading)
-                Text(accountLabel)
+                Text(caption)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -371,7 +371,7 @@ private struct OnDeckCard<Menu: View>: View {
 private struct ListeningCard<Menu: View>: View {
     var accountId: String
     var item: AbsLibraryItem
-    var accountLabel: String
+    var caption: String
     var progressFraction: Double?
     var onTap: () -> Void
     @ViewBuilder var contextMenu: () -> Menu
@@ -392,7 +392,7 @@ private struct ListeningCard<Menu: View>: View {
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .frame(width: 112, alignment: .leading)
-                Text(accountLabel)
+                Text(caption)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(width: 112, alignment: .leading)

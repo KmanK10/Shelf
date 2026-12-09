@@ -62,20 +62,18 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
         "\(username) · \(sourceKind.title)"
     }
 
-    private static func recentSubtitle(libraryName: String?, media: String, username: String) -> String {
-        let context = libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? media
-        return "\(context) · \(username)"
+    /// Same footer as live search results: source · username.
+    private static func searchSubtitle(sourceKind: SourceKind, username: String) -> String {
+        "\(sourceKind.title) · \(username)"
     }
 
     static func kavita(
         accountId: String,
         username: String,
         sourceKind: SourceKind,
-        hit: SearchHit,
-        libraryName: String?
+        hit: SearchHit
     ) -> RecentSearchEntry {
         let media = hit.format?.mediaLabel ?? "Reading"
-        let library = libraryName ?? hit.libraryName
         return RecentSearchEntry(
             id: "\(accountId):k:\(hit.seriesId)",
             accountId: accountId,
@@ -83,7 +81,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             kind: .kavitaSeries,
             entityId: String(hit.seriesId),
             title: hit.displayName,
-            subtitle: recentSubtitle(libraryName: library, media: media, username: username),
+            subtitle: searchSubtitle(sourceKind: sourceKind, username: username),
             badges: ["Series", media],
             openedAt: Date()
         )
@@ -93,8 +91,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
         accountId: String,
         username: String,
         sourceKind: SourceKind,
-        chapter: Chapter,
-        libraryName: String?
+        chapter: Chapter
     ) -> RecentSearchEntry {
         let media = chapter.resolvedFormat.mediaLabel
         return RecentSearchEntry(
@@ -104,7 +101,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             kind: .kavitaChapter,
             entityId: String(chapter.id),
             title: chapter.displayTitle,
-            subtitle: recentSubtitle(libraryName: libraryName, media: media, username: username),
+            subtitle: searchSubtitle(sourceKind: sourceKind, username: username),
             badges: [media],
             openedAt: Date()
         )
@@ -114,8 +111,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
         accountId: String,
         username: String,
         sourceKind: SourceKind,
-        item: AbsLibraryItem,
-        libraryName: String?
+        item: AbsLibraryItem
     ) -> RecentSearchEntry {
         RecentSearchEntry(
             id: "\(accountId):a:\(item.id)",
@@ -124,7 +120,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             kind: .absItem,
             entityId: item.id,
             title: item.title,
-            subtitle: recentSubtitle(libraryName: libraryName, media: "Audiobook", username: username),
+            subtitle: searchSubtitle(sourceKind: sourceKind, username: username),
             badges: ["Audiobook"],
             openedAt: Date()
         )
@@ -165,12 +161,5 @@ enum RecentSearchStore {
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

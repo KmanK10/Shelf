@@ -1850,7 +1850,12 @@ final class ShelfModel {
                         SourcedLibrary(accountId: account.id, accountLabel: label, kind: .kavita, kavita: $0, abs: nil)
                     },
                     onDeck: deck.map {
-                        SourcedSeries(accountId: account.id, accountLabel: label, series: $0)
+                        SourcedSeries(
+                            accountId: account.id,
+                            accountLabel: label,
+                            username: account.username,
+                            series: $0
+                        )
                     },
                     listening: [],
                     error: nil
@@ -1858,6 +1863,7 @@ final class ShelfModel {
             case .audiobookshelf:
                 let libs = try await withAbsClient(accountId: account.id) { try await $0.libraries() }
                     .filter(\.isBookLibrary)
+                let libraryNames = Dictionary(uniqueKeysWithValues: libs.map { ($0.id, $0.name) })
                 let listening = try await withAbsClient(accountId: account.id) { try await $0.itemsInProgress(limit: 25) }
                 return AccountHomeSlice(
                     accountLabel: label,
@@ -1865,8 +1871,15 @@ final class ShelfModel {
                         SourcedLibrary(accountId: account.id, accountLabel: label, kind: .audiobookshelf, kavita: nil, abs: $0)
                     },
                     onDeck: [],
-                    listening: listening.map {
-                        SourcedListeningItem(accountId: account.id, accountLabel: label, item: $0)
+                    listening: listening.map { item in
+                        let libraryId = item.libraryId ?? ""
+                        return SourcedListeningItem(
+                            accountId: account.id,
+                            accountLabel: label,
+                            username: account.username,
+                            libraryName: libraryNames[libraryId],
+                            item: item
+                        )
                     },
                     error: nil
                 )

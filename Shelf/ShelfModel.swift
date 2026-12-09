@@ -523,7 +523,7 @@ final class ShelfModel {
         if let localFileURL {
             return try Data(contentsOf: localFileURL)
         }
-        try await withClient { client in
+        return try await withClient { client in
             let apiKey = await client.currentAPIKey
             guard let url = client.pdfURL(chapterId: chapterId, apiKey: apiKey) else {
                 throw KavitaError.invalidServerURL

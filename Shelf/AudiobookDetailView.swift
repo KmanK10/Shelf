@@ -18,14 +18,6 @@ struct AudiobookDetailView: View {
         _detail = State(initialValue: item)
     }
 
-    private var isDownloading: Bool {
-        model.isAbsDownloading(itemId: detail.id)
-    }
-
-    private var downloadFraction: Double {
-        model.downloadProgress(absItemId: detail.id) ?? 0
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -106,7 +98,13 @@ struct AudiobookDetailView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    downloadButton
+                    AbsDownloadControl(
+                        accountId: accountId,
+                        item: detail,
+                        isWorking: isWorking
+                    ) { message in
+                        errorMessage = message
+                    }
                 }
 
                 if isLoadingDetail && detail.summary.isEmpty && trackCountText == nil {
@@ -162,46 +160,6 @@ struct AudiobookDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private var downloadButton: some View {
-        if model.isAbsDownloaded(itemId: detail.id), !isDownloading {
-            Button {
-                Task { await removeDownload() }
-            } label: {
-                Label("Remove Download", systemImage: "trash")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(isWorking)
-        } else {
-            Button {
-                errorMessage = nil
-                model.toggleAbsDownload(detail, accountId: accountId)
-            } label: {
-                HStack(spacing: 10) {
-                    if isDownloading {
-                        ProgressView(value: downloadFraction)
-                            .progressViewStyle(.circular)
-                        Text("Cancel Download")
-                            .font(.body.weight(.semibold))
-                        Spacer(minLength: 0)
-                        Text("\(Int((downloadFraction * 100).rounded()))%")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Label("Download", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(isWorking)
-            .accessibilityLabel(isDownloading ? "Cancel download" : "Download")
-            .accessibilityValue(isDownloading ? "\(Int((downloadFraction * 100).rounded())) percent" : "")
-        }
-    }
-
     private var progressLabel: String {
         if detail.isFinished { return "Finished" }
         if detail.canResume, let fraction = detail.progressFraction {
@@ -247,15 +205,6 @@ struct AudiobookDetailView: View {
         do {
             try await model.markAbsFinished(accountId: accountId, itemId: detail.id, finished: finished)
             detail = try await model.absItem(accountId: accountId, itemId: detail.id)
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func removeDownload() async {
-        do {
-            try model.removeAbsDownload(itemId: detail.id)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -312,6 +261,76 @@ struct AudiobookDetailView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
+    }
+}
+
+/// Isolated so download/cancel/finish state changes always refresh the control.
+private struct AbsDownloadControl: View {
+    var accountId: String
+    var item: AbsLibraryItem
+    var isWorking: Bool
+    var onError: (String?) -> Void
+
+    @Environment(ShelfModel.self) private var model
+
+    private var isDownloading: Bool {
+        model.downloadingAbsItemIds.contains(item.id)
+    }
+
+    private var isDownloaded: Bool {
+        model.absDownloads.contains { $0.itemId == item.id }
+    }
+
+    private var downloadFraction: Double {
+        model.downloadProgressById["abs:\(item.id)"] ?? 0
+    }
+
+    var body: some View {
+        Group {
+            if isDownloaded && !isDownloading {
+                Button {
+                    do {
+                        try model.removeAbsDownload(itemId: item.id)
+                        onError(nil)
+                    } catch {
+                        onError(error.localizedDescription)
+                    }
+                } label: {
+                    Label("Remove Download", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isWorking)
+            } else {
+                Button {
+                    onError(nil)
+                    model.toggleAbsDownload(item, accountId: accountId)
+                } label: {
+                    HStack(spacing: 10) {
+                        if isDownloading {
+                            ProgressView(value: downloadFraction)
+                                .progressViewStyle(.circular)
+                            Text("Cancel Download")
+                                .font(.body.weight(.semibold))
+                            Spacer(minLength: 0)
+                            Text("\(Int((downloadFraction * 100).rounded()))%")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Label("Download", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isWorking)
+                .accessibilityLabel(isDownloading ? "Cancel download" : "Download")
+                .accessibilityValue(isDownloading ? "\(Int((downloadFraction * 100).rounded())) percent" : "")
+            }
+        }
+        // Force identity changes when download membership flips.
+        .id("abs-dl-\(item.id)-\(isDownloading)-\(isDownloaded)-\(Int((downloadFraction * 100).rounded()))")
     }
 }
 

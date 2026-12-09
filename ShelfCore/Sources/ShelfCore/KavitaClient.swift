@@ -414,7 +414,11 @@ public actor KavitaClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await HTTPDownload.data(for: request, session: session, onProgress: onProgress)
+            (data, response) = try await HTTPDownload.data(
+                for: request,
+                session: session,
+                onProgress: onProgress
+            )
         } catch let error as KavitaError {
             throw error
         } catch let error as URLError {

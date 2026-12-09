@@ -270,7 +270,11 @@ private enum AbsHTTP {
     ) async throws -> (Data, HTTPURLResponse) {
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await HTTPDownload.data(for: request, session: session, onProgress: onProgress)
+            (data, response) = try await HTTPDownload.data(
+                for: request,
+                session: session,
+                onProgress: onProgress
+            )
         } catch {
             throw KavitaError.transport(error.localizedDescription)
         }

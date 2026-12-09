@@ -487,7 +487,7 @@ final class ShelfModel {
         let activeId = "abs:\(itemId)"
         downloadTasks[activeId]?.cancel()
         downloadTasks[activeId] = nil
-        downloadingAbsItemIds.remove(itemId)
+        setAbsDownloading(itemId, false)
         endActiveDownload(id: activeId)
     }
 
@@ -510,7 +510,7 @@ final class ShelfModel {
             if let existing = AbsDownloadStore.item(itemId: item.id) { return existing }
             throw KavitaError.transport("That download is already in progress.")
         }
-        downloadingAbsItemIds.insert(item.id)
+        setAbsDownloading(item.id, true)
         beginActiveDownload(
             ActiveDownload(
                 id: activeId,
@@ -522,9 +522,14 @@ final class ShelfModel {
             )
         )
         defer {
-            downloadingAbsItemIds.remove(item.id)
             downloadTasks[activeId] = nil
-            endActiveDownload(id: activeId)
+            // Success path clears these before updating absDownloads; cancel/error still need cleanup.
+            if downloadingAbsItemIds.contains(item.id) {
+                setAbsDownloading(item.id, false)
+            }
+            if activeDownloads.contains(where: { $0.id == activeId }) {
+                endActiveDownload(id: activeId)
+            }
         }
 
         try Task.checkCancellation()
@@ -578,19 +583,26 @@ final class ShelfModel {
             chapters: Self.storedChapters(from: detailed),
             currentTimeSeconds: detailed.currentTimeSeconds
         )
+        // Clear in-flight state before publishing the finished download so the
+        // detail button can flip straight to Remove Download.
+        setAbsDownloading(item.id, false)
+        endActiveDownload(id: activeId)
         absDownloads = AbsDownloadStore.loadAll()
         return saved
     }
 
     func removeAbsDownload(itemId: String) throws {
-        guard let item = AbsDownloadStore.item(itemId: itemId) else { return }
+        guard let item = AbsDownloadStore.item(itemId: itemId) else {
+            absDownloads = AbsDownloadStore.loadAll()
+            return
+        }
         try AbsDownloadStore.remove(item)
+        cancelAbsDownload(itemId: itemId)
         absDownloads = AbsDownloadStore.loadAll()
     }
 
     func removeAbsDownload(_ item: AbsDownloadItem) throws {
-        try AbsDownloadStore.remove(item)
-        absDownloads = AbsDownloadStore.loadAll()
+        try removeAbsDownload(itemId: item.itemId)
     }
 
     func openAbsDownload(_ item: AbsDownloadItem) {
@@ -911,7 +923,7 @@ final class ShelfModel {
         let activeId = "chapter:\(chapterId)"
         downloadTasks[activeId]?.cancel()
         downloadTasks[activeId] = nil
-        downloadingChapterIds.remove(chapterId)
+        setChapterDownloading(chapterId, false)
         endActiveDownload(id: activeId)
     }
 
@@ -944,7 +956,7 @@ final class ShelfModel {
             if let existing = DownloadStore.item(chapterId: chapter.id) { return existing }
             throw KavitaError.transport("That download is already in progress.")
         }
-        downloadingChapterIds.insert(chapter.id)
+        setChapterDownloading(chapter.id, true)
         beginActiveDownload(
             ActiveDownload(
                 id: activeId,
@@ -956,7 +968,7 @@ final class ShelfModel {
             )
         )
         defer {
-            downloadingChapterIds.remove(chapter.id)
+            setChapterDownloading(chapter.id, false)
             downloadTasks[activeId] = nil
             endActiveDownload(id: activeId)
         }
@@ -1000,16 +1012,40 @@ final class ShelfModel {
         return item
     }
 
+    private func setAbsDownloading(_ itemId: String, _ isDownloading: Bool) {
+        var next = downloadingAbsItemIds
+        if isDownloading {
+            next.insert(itemId)
+        } else {
+            next.remove(itemId)
+        }
+        downloadingAbsItemIds = next
+    }
+
+    private func setChapterDownloading(_ chapterId: Int, _ isDownloading: Bool) {
+        var next = downloadingChapterIds
+        if isDownloading {
+            next.insert(chapterId)
+        } else {
+            next.remove(chapterId)
+        }
+        downloadingChapterIds = next
+    }
+
     private func beginActiveDownload(_ download: ActiveDownload) {
         var next = activeDownloads.filter { $0.id != download.id }
         next.insert(download, at: 0)
         activeDownloads = next
-        downloadProgressById[download.id] = download.progress
+        var progress = downloadProgressById
+        progress[download.id] = download.progress
+        downloadProgressById = progress
     }
 
     private func updateActiveDownload(id: String, progress: Double) {
         let clamped = min(max(progress, 0), 1)
-        downloadProgressById[id] = clamped
+        var progressMap = downloadProgressById
+        progressMap[id] = clamped
+        downloadProgressById = progressMap
         guard let index = activeDownloads.firstIndex(where: { $0.id == id }) else { return }
         var next = activeDownloads
         next[index].progress = clamped
@@ -1018,7 +1054,9 @@ final class ShelfModel {
 
     private func endActiveDownload(id: String) {
         activeDownloads = activeDownloads.filter { $0.id != id }
-        downloadProgressById[id] = nil
+        var progress = downloadProgressById
+        progress[id] = nil
+        downloadProgressById = progress
     }
 
     func removeDownload(_ item: DownloadItem) throws {

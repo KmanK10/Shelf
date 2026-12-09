@@ -151,17 +151,13 @@ struct ChapterDetailView: View {
         }
     }
 
-    private var isDownloading: Bool {
-        model.isDownloading(chapterId: detail.id)
-    }
-
-    private var downloadFraction: Double {
-        model.downloadProgress(chapterId: detail.id) ?? 0
-    }
-
     @ViewBuilder
     private var downloadButton: some View {
-        if model.isDownloaded(chapterId: detail.id), !isDownloading {
+        let isDownloading = model.downloadingChapterIds.contains(detail.id)
+        let isDownloaded = model.downloads.contains { $0.chapterId == detail.id }
+        let downloadFraction = model.downloadProgressById["chapter:\(detail.id)"] ?? 0
+
+        if isDownloaded, !isDownloading {
             Button {
                 Task { await removeDownload() }
             } label: {
@@ -170,6 +166,7 @@ struct ChapterDetailView: View {
             }
             .buttonStyle(.bordered)
             .disabled(isWorking)
+            .id("chapter-download-remove-\(detail.id)")
         } else {
             Button {
                 errorMessage = nil
@@ -194,6 +191,7 @@ struct ChapterDetailView: View {
             }
             .buttonStyle(.bordered)
             .disabled(isWorking)
+            .id("chapter-download-\(detail.id)-\(isDownloading)-\(isDownloaded)")
             .accessibilityLabel(isDownloading ? "Cancel download" : "Download")
             .accessibilityValue(isDownloading ? "\(Int((downloadFraction * 100).rounded())) percent" : "")
         }

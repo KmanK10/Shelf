@@ -87,27 +87,14 @@ struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(model.sourcedListening) { entry in
-                            Button {
+                            ListeningCard(
+                                accountId: entry.accountId,
+                                item: entry.item,
+                                accountLabel: entry.accountLabel,
+                                progressFraction: model.continueListeningProgressFraction(for: entry)
+                            ) {
                                 model.openAudiobook(entry.item, accountId: entry.accountId, fromStart: false)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    AbsCoverImage(accountId: entry.accountId, itemId: entry.item.id)
-                                        .frame(width: 112, height: 112)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    Text(entry.item.title)
-                                        .font(.caption)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                        .frame(width: 112, alignment: .leading)
-                                    Text(entry.accountLabel)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 112, alignment: .leading)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
+                            } contextMenu: {
                                 Button("Go to Book") {
                                     absDestination = AbsDestination(accountId: entry.accountId, item: entry.item)
                                 }
@@ -127,6 +114,7 @@ struct HomeView: View {
                                 }
                                 absDownloadMenuButton(for: entry)
                             }
+                            .id(entry.id)
                         }
                     }
                     .padding(.horizontal)
@@ -379,5 +367,46 @@ private struct OnDeckCard<Menu: View>: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(series.displayName)
         .accessibilityHint("Continues reading. Press and hold for more options.")
+    }
+}
+
+private struct ListeningCard<Menu: View>: View {
+    var accountId: String
+    var item: AbsLibraryItem
+    var accountLabel: String
+    var progressFraction: Double?
+    var onTap: () -> Void
+    @ViewBuilder var contextMenu: () -> Menu
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 6) {
+                AbsCoverImage(accountId: accountId, itemId: item.id)
+                    .frame(width: 112, height: 112)
+                    .overlay(alignment: .bottom) {
+                        if let progressFraction {
+                            ProgressView(value: progressFraction)
+                                .padding(6)
+                                .background(.ultraThinMaterial)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text(item.title)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .frame(width: 112, alignment: .leading)
+                Text(accountLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 112, alignment: .leading)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu(menuItems: contextMenu)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(item.title)
+        .accessibilityHint("Continues listening. Press and hold for more options.")
     }
 }

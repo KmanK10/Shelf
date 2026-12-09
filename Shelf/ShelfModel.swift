@@ -997,6 +997,21 @@ final class ShelfModel {
         return series.progressFraction
     }
 
+    /// Continue Listening thumbnail progress, preferring offline download position when present.
+    func continueListeningProgressFraction(for entry: SourcedListeningItem) -> Double? {
+        let item = entry.item
+        if let download = absDownloads.first(where: {
+            $0.itemId == item.id && $0.accountId == entry.accountId
+        }), download.durationSeconds > 1 {
+            let local = min(1, max(0, download.currentTimeSeconds / download.durationSeconds))
+            if let server = item.progressFraction {
+                return download.needsSync ? local : max(server, local)
+            }
+            return local > 0 ? local : nil
+        }
+        return item.progressFraction
+    }
+
     private func isZipFile(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }

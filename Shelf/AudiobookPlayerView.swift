@@ -4,6 +4,12 @@ import SwiftUI
 import UIKit
 import ShelfCore
 
+private struct ChapterPickerPayload: Identifiable {
+    let id = UUID()
+    let chapters: [AbsStoredChapter]
+    let selectedIndex: Int?
+}
+
 struct AudiobookPlayerView: View {
     var launch: AudiobookLaunch
 
@@ -11,6 +17,7 @@ struct AudiobookPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var player = AudiobookPlayerModel()
     @State private var errorMessage: String?
+    @State private var chapterPicker: ChapterPickerPayload?
 
     private var skipSeconds: Double { model.skipInterval.seconds }
     private var skipSymbol: String { model.skipInterval.symbolName }
@@ -117,24 +124,48 @@ struct AudiobookPlayerView: View {
                 }
                 if player.hasChapters {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            ForEach(Array(player.chapterList.enumerated()), id: \.offset) { index, chapter in
-                                Button {
-                                    player.seek(to: chapter.start)
-                                } label: {
-                                    if index == player.currentChapterIndex {
-                                        Label(chapter.title, systemImage: "checkmark")
-                                    } else {
-                                        Text(chapter.title)
-                                    }
-                                }
-                            }
+                        Button {
+                            // Snapshot chapters so the picker isn't rebuilt by the 0.5s playback tick.
+                            chapterPicker = ChapterPickerPayload(
+                                chapters: player.chapterList,
+                                selectedIndex: player.currentChapterIndex
+                            )
                         } label: {
                             Image(systemName: "list.bullet")
                         }
                         .accessibilityLabel("Chapters")
                     }
                 }
+            }
+            .sheet(item: $chapterPicker) { payload in
+                NavigationStack {
+                    List {
+                        ForEach(Array(payload.chapters.enumerated()), id: \.offset) { index, chapter in
+                            Button {
+                                player.seek(to: chapter.start)
+                                chapterPicker = nil
+                            } label: {
+                                HStack {
+                                    Text(chapter.title)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if index == payload.selectedIndex {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(.tint)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Chapters")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { chapterPicker = nil }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
             }
             .alert("Playback error", isPresented: Binding(
                 get: { errorMessage != nil },

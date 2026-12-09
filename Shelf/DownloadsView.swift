@@ -163,7 +163,7 @@ struct DownloadsView: View {
             .frame(width: 44, height: 66)
         case .abs(let itemId):
             AbsCoverImage(accountId: item.accountId, itemId: itemId)
-                .frame(width: 52, height: 52)
+                .frame(width: 44, height: 66)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
@@ -222,7 +222,7 @@ struct DownloadsView: View {
     private func listeningRow(_ item: AbsDownloadItem) -> some View {
         HStack(spacing: 12) {
             AbsCoverImage(accountId: item.accountId, itemId: item.itemId)
-                .frame(width: 52, height: 52)
+                .frame(width: 44, height: 66)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)

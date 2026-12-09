@@ -1,10 +1,11 @@
 import Foundation
 import ShelfCore
 
-/// Unified search row for Kavita series and Audiobookshelf titles.
+/// Unified search row for Kavita series/chapters and Audiobookshelf titles.
 struct LibrarySearchResult: Identifiable, Hashable {
     enum Kind: Hashable {
-        case kavita(SearchHit)
+        case kavitaSeries(SearchHit)
+        case kavitaChapter(Chapter)
         case abs(AbsLibraryItem)
     }
 
@@ -14,8 +15,10 @@ struct LibrarySearchResult: Identifiable, Hashable {
 
     var id: String {
         switch kind {
-        case .kavita(let hit):
+        case .kavitaSeries(let hit):
             return "\(accountId):k:\(hit.seriesId)"
+        case .kavitaChapter(let chapter):
+            return "\(accountId):c:\(chapter.id)"
         case .abs(let item):
             return "\(accountId):a:\(item.id)"
         }
@@ -23,19 +26,40 @@ struct LibrarySearchResult: Identifiable, Hashable {
 
     var title: String {
         switch kind {
-        case .kavita(let hit):
+        case .kavitaSeries(let hit):
             return hit.displayName
+        case .kavitaChapter(let chapter):
+            return chapter.displayTitle
         case .abs(let item):
             return item.title
         }
     }
 
+    /// Short chips: grouping (Series/Work) + media type (Comic/Book/Audiobook).
+    var badges: [String] {
+        switch kind {
+        case .kavitaSeries(let hit):
+            let grouping = hit.looksLikeSeries ? "Series" : "Work"
+            return [grouping, hit.format?.mediaLabel ?? "Reading"]
+        case .kavitaChapter(let chapter):
+            return ["Work", chapter.resolvedFormat.mediaLabel]
+        case .abs:
+            return ["Work", "Audiobook"]
+        }
+    }
+
     var subtitle: String {
         switch kind {
-        case .kavita(let hit):
+        case .kavitaSeries(let hit):
             let library = hit.libraryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !library.isEmpty {
                 return "\(accountLabel) · \(library)"
+            }
+            return accountLabel
+        case .kavitaChapter(let chapter):
+            let volume = chapter.volumeTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !volume.isEmpty {
+                return "\(accountLabel) · \(volume)"
             }
             return accountLabel
         case .abs(let item):
@@ -49,8 +73,14 @@ struct LibrarySearchResult: Identifiable, Hashable {
 
     var recentEntry: RecentSearchEntry {
         switch kind {
-        case .kavita(let hit):
+        case .kavitaSeries(let hit):
             return .kavita(accountId: accountId, accountLabel: accountLabel, hit: hit)
+        case .kavitaChapter(let chapter):
+            return .kavitaChapter(
+                accountId: accountId,
+                accountLabel: accountLabel,
+                chapter: chapter
+            )
         case .abs(let item):
             return .abs(accountId: accountId, accountLabel: accountLabel, item: item)
         }

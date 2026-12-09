@@ -5,6 +5,7 @@ import ShelfCore
 struct RecentSearchEntry: Codable, Identifiable, Hashable {
     enum Kind: String, Codable, Hashable {
         case kavitaSeries
+        case kavitaChapter
         case absItem
     }
 
@@ -15,10 +16,52 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
     var entityId: String
     var title: String
     var subtitle: String
+    var badges: [String]
     var openedAt: Date
 
+    enum CodingKeys: String, CodingKey {
+        case id, accountId, accountLabel, kind, entityId, title, subtitle, badges, openedAt
+    }
+
+    init(
+        id: String,
+        accountId: String,
+        accountLabel: String,
+        kind: Kind,
+        entityId: String,
+        title: String,
+        subtitle: String,
+        badges: [String],
+        openedAt: Date
+    ) {
+        self.id = id
+        self.accountId = accountId
+        self.accountLabel = accountLabel
+        self.kind = kind
+        self.entityId = entityId
+        self.title = title
+        self.subtitle = subtitle
+        self.badges = badges
+        self.openedAt = openedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        accountId = try container.decode(String.self, forKey: .accountId)
+        accountLabel = try container.decode(String.self, forKey: .accountLabel)
+        kind = try container.decode(Kind.self, forKey: .kind)
+        entityId = try container.decode(String.self, forKey: .entityId)
+        title = try container.decode(String.self, forKey: .title)
+        subtitle = try container.decode(String.self, forKey: .subtitle)
+        badges = try container.decodeIfPresent([String].self, forKey: .badges) ?? []
+        openedAt = try container.decode(Date.self, forKey: .openedAt)
+    }
+
     static func kavita(accountId: String, accountLabel: String, hit: SearchHit) -> RecentSearchEntry {
-        RecentSearchEntry(
+        let grouping = hit.looksLikeSeries ? "Series" : "Work"
+        let media = hit.format?.mediaLabel ?? "Reading"
+        return RecentSearchEntry(
             id: "\(accountId):k:\(hit.seriesId)",
             accountId: accountId,
             accountLabel: accountLabel,
@@ -27,6 +70,22 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             title: hit.displayName,
             subtitle: hit.libraryName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
                 ?? accountLabel,
+            badges: [grouping, media],
+            openedAt: Date()
+        )
+    }
+
+    static func kavitaChapter(accountId: String, accountLabel: String, chapter: Chapter) -> RecentSearchEntry {
+        RecentSearchEntry(
+            id: "\(accountId):c:\(chapter.id)",
+            accountId: accountId,
+            accountLabel: accountLabel,
+            kind: .kavitaChapter,
+            entityId: String(chapter.id),
+            title: chapter.displayTitle,
+            subtitle: chapter.volumeTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? accountLabel,
+            badges: ["Work", chapter.resolvedFormat.mediaLabel],
             openedAt: Date()
         )
     }
@@ -41,6 +100,7 @@ struct RecentSearchEntry: Codable, Identifiable, Hashable {
             entityId: item.id,
             title: item.title,
             subtitle: author.isEmpty ? accountLabel : author,
+            badges: ["Work", "Audiobook"],
             openedAt: Date()
         )
     }

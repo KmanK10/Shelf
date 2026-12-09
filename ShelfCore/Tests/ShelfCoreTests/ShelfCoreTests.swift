@@ -153,13 +153,28 @@ final class DecodingTests: XCTestCase {
           "libraries": [{ "id": 2, "name": "Books", "type": 2 }],
           "series": [{ "seriesId": 4, "name": "Original", "localizedName": "Localized", "format": 4, "libraryId": 2 }],
           "persons": [],
-          "files": []
+          "files": [],
+          "chapters": [{
+            "id": 88,
+            "titleName": "Rumors",
+            "volumeId": 9,
+            "files": [{ "id": 3, "pages": 20, "format": 1 }]
+          }]
         }
         """.data(using: .utf8)!
         let search = try JSONDecoder().decode(SearchResultGroup.self, from: searchJSON)
         XCTAssertEqual(search.series?.first?.displayName, "Localized")
         XCTAssertEqual(search.series?.first?.format, .pdf)
+        XCTAssertTrue(search.series?.first?.looksLikeSeries == true)
         XCTAssertEqual(search.libraries?.first?.displayType, "Books")
+        XCTAssertEqual(search.chapters?.first?.displayTitle, "Rumors")
+        XCTAssertEqual(search.chapters?.first?.resolvedFormat.mediaLabel, "Comic")
+
+        let singleWork = try JSONDecoder().decode(SearchHit.self, from: """
+        { "seriesId": 5, "name": "Standalone", "format": 3, "volumeCount": 1, "chapterCount": 1 }
+        """.data(using: .utf8)!)
+        XCTAssertFalse(singleWork.looksLikeSeries)
+        XCTAssertEqual(singleWork.format?.mediaLabel, "Book")
     }
 
     func testUnknownFormatDoesNotFailDecode() throws {

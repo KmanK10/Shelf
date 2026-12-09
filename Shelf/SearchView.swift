@@ -7,6 +7,13 @@ private struct SeriesSearchDestination: Hashable, Identifiable {
     var series: Series
 }
 
+private struct ChapterSearchDestination: Hashable, Identifiable {
+    var id: String { "\(accountId):\(chapter.id)" }
+    var accountId: String
+    var series: Series
+    var chapter: Chapter
+}
+
 private struct AbsSearchDestination: Hashable, Identifiable {
     var id: String { "\(accountId):\(item.id)" }
     var accountId: String
@@ -22,6 +29,7 @@ struct SearchView: View {
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var seriesDestination: SeriesSearchDestination?
+    @State private var chapterDestination: ChapterSearchDestination?
     @State private var absDestination: AbsSearchDestination?
     @State private var openingError: String?
 
@@ -64,6 +72,9 @@ struct SearchView: View {
             .navigationDestination(item: $seriesDestination) { route in
                 SeriesDetailView(accountId: route.accountId, series: route.series)
             }
+            .navigationDestination(item: $chapterDestination) { route in
+                ChapterDetailView(accountId: route.accountId, series: route.series, chapter: route.chapter)
+            }
             .navigationDestination(item: $absDestination) { route in
                 AudiobookDetailView(accountId: route.accountId, item: route.item)
             }
@@ -93,7 +104,12 @@ struct SearchView: View {
                         Button {
                             Task { await openRecent(entry) }
                         } label: {
-                            recentRow(entry)
+                            searchRow(
+                                title: entry.title,
+                                subtitle: entry.subtitle,
+                                badges: entry.badges,
+                                cover: { recentCover(entry) }
+                            )
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button("Remove", role: .destructive) {
@@ -118,7 +134,12 @@ struct SearchView: View {
             Button {
                 Task { await openResult(hit) }
             } label: {
-                resultRow(hit)
+                searchRow(
+                    title: hit.title,
+                    subtitle: hit.subtitle,
+                    badges: hit.badges,
+                    cover: { resultCover(hit) }
+                )
             }
         }
         .overlay {
@@ -138,28 +159,32 @@ struct SearchView: View {
         }
     }
 
-    private func recentRow(_ entry: RecentSearchEntry) -> some View {
+    private func searchRow<Cover: View>(
+        title: String,
+        subtitle: String,
+        badges: [String],
+        @ViewBuilder cover: () -> Cover
+    ) -> some View {
         HStack(spacing: 12) {
-            recentCover(entry)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.title)
+            cover()
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
                     .foregroundStyle(.primary)
-                Text(entry.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private func resultRow(_ hit: LibrarySearchResult) -> some View {
-        HStack(spacing: 12) {
-            resultCover(hit)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(hit.title)
-                    .foregroundStyle(.primary)
-                Text(hit.subtitle)
-                    .font(.subheadline)
+                    .multilineTextAlignment(.leading)
+                if !badges.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(badges, id: \.self) { badge in
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -176,9 +201,16 @@ struct SearchView: View {
             } else {
                 placeholderCover(systemImage: "book.closed")
             }
+        case .kavitaChapter:
+            if let chapterId = Int(entry.entityId) {
+                CoverImage(accountId: entry.accountId, kind: .chapter(chapterId))
+                    .frame(width: 44, height: 66)
+            } else {
+                placeholderCover(systemImage: "book.closed")
+            }
         case .absItem:
             AbsCoverImage(accountId: entry.accountId, itemId: entry.entityId)
-                .frame(width: 52, height: 52)
+                .frame(width: 44, height: 66)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
@@ -186,12 +218,15 @@ struct SearchView: View {
     @ViewBuilder
     private func resultCover(_ hit: LibrarySearchResult) -> some View {
         switch hit.kind {
-        case .kavita(let seriesHit):
+        case .kavitaSeries(let seriesHit):
             CoverImage(accountId: hit.accountId, kind: .series(seriesHit.seriesId))
+                .frame(width: 44, height: 66)
+        case .kavitaChapter(let chapter):
+            CoverImage(accountId: hit.accountId, kind: .chapter(chapter.id), volumeId: chapter.volumeId)
                 .frame(width: 44, height: 66)
         case .abs(let item):
             AbsCoverImage(accountId: hit.accountId, itemId: item.id)
-                .frame(width: 52, height: 52)
+                .frame(width: 44, height: 66)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
@@ -234,10 +269,24 @@ struct SearchView: View {
     private func openResult(_ hit: LibrarySearchResult) async {
         model.recordSearchOpen(hit.recentEntry)
         switch hit.kind {
-        case .kavita(let seriesHit):
+        case .kavitaSeries(let seriesHit):
             do {
                 let series = try await model.seriesForSearchHit(accountId: hit.accountId, hit: seriesHit)
                 seriesDestination = SeriesSearchDestination(accountId: hit.accountId, series: series)
+            } catch {
+                openingError = error.localizedDescription
+            }
+        case .kavitaChapter(let chapter):
+            do {
+                let (series, fresh) = try await model.seriesAndChapterForSearchChapter(
+                    accountId: hit.accountId,
+                    chapter: chapter
+                )
+                chapterDestination = ChapterSearchDestination(
+                    accountId: hit.accountId,
+                    series: series,
+                    chapter: fresh
+                )
             } catch {
                 openingError = error.localizedDescription
             }
@@ -253,6 +302,17 @@ struct SearchView: View {
             do {
                 let series = try await model.seriesForRecent(entry)
                 seriesDestination = SeriesSearchDestination(accountId: entry.accountId, series: series)
+            } catch {
+                openingError = error.localizedDescription
+            }
+        case .kavitaChapter:
+            do {
+                let (series, chapter) = try await model.seriesAndChapterForRecent(entry)
+                chapterDestination = ChapterSearchDestination(
+                    accountId: entry.accountId,
+                    series: series,
+                    chapter: chapter
+                )
             } catch {
                 openingError = error.localizedDescription
             }

@@ -799,7 +799,12 @@ final class ShelfModel {
                 let group = try await withClient(accountId: account.id) { try await $0.search(query: query) }
                 let label = account.accountLabel
                 for hit in group.series ?? [] {
-                    let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .kavita(hit))
+                    let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .kavitaSeries(hit))
+                    guard seen.insert(row.id).inserted else { continue }
+                    results.append(row)
+                }
+                for chapter in group.chapters ?? [] {
+                    let row = LibrarySearchResult(accountId: account.id, accountLabel: label, kind: .kavitaChapter(chapter))
                     guard seen.insert(row.id).inserted else { continue }
                     results.append(row)
                 }
@@ -854,11 +859,26 @@ final class ShelfModel {
         try await withClient(accountId: accountId) { try await $0.series(id: hit.seriesId) }
     }
 
+    func seriesAndChapterForSearchChapter(accountId: String, chapter: Chapter) async throws -> (Series, Chapter) {
+        let series = try await withClient(accountId: accountId) { try await $0.seriesForChapter(chapterId: chapter.id) }
+        let fresh = (try? await withClient(accountId: accountId) { try await $0.chapter(id: chapter.id) }) ?? chapter
+        return (series, fresh)
+    }
+
     func seriesForRecent(_ entry: RecentSearchEntry) async throws -> Series {
         guard entry.kind == .kavitaSeries, let seriesId = Int(entry.entityId) else {
             throw KavitaError.transport("That recent title isn’t a Kavita series.")
         }
         return try await withClient(accountId: entry.accountId) { try await $0.series(id: seriesId) }
+    }
+
+    func seriesAndChapterForRecent(_ entry: RecentSearchEntry) async throws -> (Series, Chapter) {
+        guard entry.kind == .kavitaChapter, let chapterId = Int(entry.entityId) else {
+            throw KavitaError.transport("That recent title isn’t a Kavita work.")
+        }
+        let series = try await withClient(accountId: entry.accountId) { try await $0.seriesForChapter(chapterId: chapterId) }
+        let chapter = try await withClient(accountId: entry.accountId) { try await $0.chapter(id: chapterId) }
+        return (series, chapter)
     }
 
     func continueReading(_ item: SourcedSeries) async {

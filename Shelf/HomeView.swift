@@ -199,7 +199,7 @@ struct HomeView: View {
                                         .frame(width: 44, height: 64)
                                 } else {
                                     Image(systemName: "headphones")
-                                        .frame(width: 44, height: 44)
+                                        .frame(width: 44, height: 64)
                                         .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
@@ -380,13 +380,13 @@ private struct ListeningCard<Menu: View>: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 6) {
                 AbsCoverImage(accountId: accountId, itemId: item.id)
-                    .frame(width: 112, height: 112)
+                    .frame(width: 112, height: 168)
                     .overlay(alignment: .bottom) {
                         if let progressFraction {
                             CoverProgressBar(fraction: progressFraction)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 Text(item.title)
                     .font(.caption)
                     .foregroundStyle(.primary)

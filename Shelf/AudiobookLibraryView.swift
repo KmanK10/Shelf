@@ -24,7 +24,7 @@ struct AudiobookLibraryView: View {
                     } label: {
                         HStack(spacing: 12) {
                             AbsCoverImage(accountId: accountId, itemId: item.id)
-                                .frame(width: 52, height: 52)
+                                .frame(width: 44, height: 66)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.title)

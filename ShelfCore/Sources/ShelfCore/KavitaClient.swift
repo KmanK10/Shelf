@@ -80,7 +80,8 @@ public actor KavitaClient {
     public func search(query: String) async throws -> SearchResultGroup {
         let request = try request(path: "Search/search", query: [
             URLQueryItem(name: "queryString", value: query),
-            URLQueryItem(name: "includeChapterAndFiles", value: "false")
+            // Include chapter/file matches so comics titled like a series still appear.
+            URLQueryItem(name: "includeChapterAndFiles", value: "true")
         ])
         let (data, _) = try await perform(request)
         return try Self.decode(SearchResultGroup.self, from: data)
@@ -88,6 +89,15 @@ public actor KavitaClient {
 
     public func series(id: Int) async throws -> Series {
         let request = try request(path: "Series/\(id)")
+        let (data, _) = try await perform(request)
+        return try Self.decode(Series.self, from: data)
+    }
+
+    /// Resolves the parent series for a chapter found via search.
+    public func seriesForChapter(chapterId: Int) async throws -> Series {
+        let request = try request(path: "Search/series-for-chapter", query: [
+            URLQueryItem(name: "chapterId", value: String(chapterId))
+        ])
         let (data, _) = try await perform(request)
         return try Self.decode(Series.self, from: data)
     }

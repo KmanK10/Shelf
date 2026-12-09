@@ -409,6 +409,8 @@ public struct SearchHit: Decodable, Identifiable, Sendable, Equatable, Hashable 
     public var format: MangaFormat?
     public var libraryId: Int?
     public var libraryName: String?
+    public var volumeCount: Int?
+    public var chapterCount: Int?
 
     public var id: Int { seriesId }
 
@@ -421,11 +423,36 @@ public struct SearchHit: Decodable, Identifiable, Sendable, Equatable, Hashable 
         }
         return "Untitled"
     }
+
+    /// Kavita models even single books as series. Prefer count fields when present;
+    /// otherwise treat Search series hits as a Series (chapters are labeled Work separately).
+    public var looksLikeSeries: Bool {
+        let volumes = volumeCount
+        let chapters = chapterCount
+        if volumes == nil && chapters == nil {
+            return true
+        }
+        return (volumes ?? 0) > 1 || (chapters ?? 0) > 1
+    }
 }
 
 public struct SearchResultGroup: Decodable, Sendable, Equatable {
     public var libraries: [Library]?
     public var series: [SearchHit]?
+    public var chapters: [Chapter]?
+}
+
+extension MangaFormat {
+    public var mediaLabel: String {
+        switch self {
+        case .epub, .pdf:
+            return "Book"
+        case .image, .archive:
+            return "Comic"
+        case .unknown:
+            return "Reading"
+        }
+    }
 }
 
 public struct ReadingProgress: Decodable, Sendable, Equatable {

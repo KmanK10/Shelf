@@ -1,7 +1,9 @@
 import SwiftUI
+import ShelfCore
 
 struct LoginView: View {
     @Environment(ShelfModel.self) private var model
+    @State private var kind: SourceKind = .kavita
     @State private var server = ""
     @State private var username = ""
     @State private var password = ""
@@ -12,7 +14,20 @@ struct LoginView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Server", text: $server, prompt: Text("https://kavita.example"))
+                    Picker("Source", selection: $kind) {
+                        ForEach(SourceKind.allCases) { source in
+                            Text(source.title).tag(source)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } footer: {
+                    Text(kind == .kavita
+                          ? "Comics, EPUBs, and PDFs from a Kavita server."
+                          : "Audiobooks from an Audiobookshelf server. Generic OPDS is not included yet.")
+                }
+
+                Section {
+                    TextField("Server", text: $server, prompt: Text(kind.serverPrompt))
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -24,15 +39,15 @@ struct LoginView: View {
                     SecureField("Password", text: $password)
                         .textContentType(.password)
                 } header: {
-                    Text("Kavita")
+                    Text(kind.title)
                 } footer: {
-                    Text("Kavita signs in with your username. Shelf stores the server, password, JWT, refresh token, and API key in the iOS Keychain.")
+                    Text("Shelf stores each server account in the iOS Keychain. You can add more sources later from Settings.")
                 }
 
                 Section {
                     Toggle("Allow untrusted certificates", isOn: Bindable(model).allowUntrustedCertificates)
                 } footer: {
-                    Text("Turn this on for a Kavita server that uses a self-signed HTTPS certificate.")
+                    Text("Turn this on for a server that uses a self-signed HTTPS certificate.")
                 }
 
                 if let message = errorMessage ?? model.loginMessage {
@@ -57,8 +72,15 @@ struct LoginView: View {
                 }
             }
             .onAppear {
+                kind = model.prefilledSource
                 if server.isEmpty { server = model.prefilledServer }
                 if username.isEmpty { username = model.prefilledUsername }
+            }
+            .onChange(of: kind) { _, newKind in
+                if server.isEmpty || server == SourceKind.kavita.serverPrompt || server == SourceKind.audiobookshelf.serverPrompt {
+                    // Keep whatever the user typed; only swap empty prompt context.
+                    _ = newKind
+                }
             }
         }
     }
@@ -75,7 +97,7 @@ struct LoginView: View {
         isSigningIn = true
         Task {
             do {
-                try await model.signIn(server: server, username: username, password: password)
+                try await model.signIn(server: server, username: username, password: password, kind: kind)
             } catch {
                 errorMessage = error.localizedDescription
             }

@@ -88,23 +88,37 @@ struct ReaderLaunch: Identifiable, Equatable {
     }
 }
 
+struct AudiobookLaunch: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var author: String
+}
+
 @MainActor
 @Observable
 final class ShelfModel {
+    private(set) var accounts: [StoredSession] = []
     private(set) var session: StoredSession?
     var isRestoring = true
     var libraries: [Library] = []
     var onDeck: [Series] = []
+    var absLibraries: [AbsLibrary] = []
+    var continueListening: [AbsLibraryItem] = []
     var homeError: String?
     var loginMessage: String?
     var isLoadingHome = false
     var activeReader: ReaderLaunch?
+    var activeAudiobook: AudiobookLaunch?
     var readerSyncError: String?
     var prefilledServer = ""
     var prefilledUsername = ""
+    var prefilledSource: SourceKind = .kavita
     private(set) var downloads: [DownloadItem] = []
     private(set) var downloadingChapterIds: Set<Int> = []
     private(set) var isOnline = true
+
+    var isKavitaSession: Bool { session?.kind != .audiobookshelf }
+    var isAudiobookshelfSession: Bool { session?.kind == .audiobookshelf }
 
     var readingDirection: ReadingDirection {
         didSet {
@@ -127,6 +141,7 @@ final class ShelfModel {
     }
 
     @ObservationIgnored private var client: KavitaClient?
+    @ObservationIgnored private var absClient: AudiobookshelfClient?
     @ObservationIgnored private var didRestore = false
     @ObservationIgnored private var authRefresh: Task<Void, Error>?
     @ObservationIgnored private let trustDelegate = TrustDelegate()
@@ -174,15 +189,19 @@ final class ShelfModel {
         pathMonitor.start(queue: pathQueue)
 
         do {
-            session = try KeychainStore.load()
+            let payload = try KeychainStore.loadAccounts()
+            accounts = payload.accounts
+            session = payload.active
         } catch {
             KeychainStore.delete()
+            accounts = []
             session = nil
         }
         if let session {
             prefilledServer = session.serverURL
             prefilledUsername = session.username
-            client = makeClient(for: session)
+            prefilledSource = session.kind
+            bindClients(for: session)
         }
     }
 
@@ -190,60 +209,92 @@ final class ShelfModel {
         guard !didRestore else { return }
         didRestore = true
         defer { isRestoring = false }
-        guard session != nil else { return }
+        guard let session else { return }
         downloads = DownloadStore.loadAll()
         guard isOnline else {
             homeError = "You’re offline. Open Downloads to read saved chapters."
             return
         }
         do {
-            await syncDownloadProgressToServer()
-            _ = try await withClient { try await $0.libraries() }
+            if session.kind == .audiobookshelf {
+                _ = try await withAbsClient { try await $0.authorize() }
+            } else {
+                await syncDownloadProgressToServer()
+                _ = try await withClient { try await $0.libraries() }
+            }
             await refreshHome()
         } catch KavitaError.unauthorized {
-            let server = session?.serverURL ?? ""
-            let username = session?.username ?? ""
-            signOut()
+            let server = session.serverURL
+            let username = session.username
+            let kind = session.kind
+            removeActiveAccountPreservingOthers()
             prefilledServer = server
             prefilledUsername = username
+            prefilledSource = kind
             loginMessage = "Sign in again to continue."
         } catch {
             homeError = offlineAwareMessage(for: error)
         }
     }
 
-    func signIn(server: String, username: String, password: String) async throws {
+    func signIn(server: String, username: String, password: String, kind: SourceKind = .kavita) async throws {
         let address = try ServerAddress(userInput: server)
-        let account = try await KavitaClient.login(
-            address: address,
-            username: username,
-            password: password,
-            session: urlSession
-        )
-        let deviceId = session?.deviceId ?? UUID().uuidString
-        try await adopt(account: account, address: address, username: username, password: password, deviceId: deviceId)
+        switch kind {
+        case .kavita:
+            let account = try await KavitaClient.login(
+                address: address,
+                username: username,
+                password: password,
+                session: urlSession
+            )
+            let deviceId = UUID().uuidString
+            try await adoptKavita(
+                account: account,
+                address: address,
+                username: username,
+                password: password,
+                deviceId: deviceId
+            )
+        case .audiobookshelf:
+            let login = try await AudiobookshelfClient.login(
+                address: address,
+                username: username,
+                password: password,
+                session: urlSession
+            )
+            try adoptAudiobookshelf(
+                login: login,
+                address: address,
+                username: username,
+                password: password,
+                deviceId: UUID().uuidString
+            )
+        }
         loginMessage = nil
         await refreshHome()
     }
 
+    /// Removes only the active account. Other saved sources stay signed in.
     func signOut() {
+        removeActiveAccountPreservingOthers()
+    }
+
+    func signOutAll() {
         KeychainStore.delete()
-        session = nil
-        client = nil
-        libraries = []
-        onDeck = []
-        activeReader = nil
-        homeError = nil
-        readerSyncError = nil
-        prefilledServer = ""
-        prefilledUsername = ""
-        images.removeAllObjects()
-        bookPages.removeAllObjects()
-        epubResources.removeAllObjects()
-        bookPrefetchTask?.cancel()
-        bookPrefetchTask = nil
-        imagePrefetchTask?.cancel()
-        imagePrefetchTask = nil
+        clearSessionState()
+        accounts = []
+    }
+
+    func switchAccount(id: String) async {
+        guard let next = accounts.first(where: { $0.id == id }) else { return }
+        do {
+            try KeychainStore.setActiveAccountId(id)
+        } catch {
+            homeError = error.localizedDescription
+            return
+        }
+        applySession(next)
+        await refreshHome()
     }
 
     func refreshHome() async {
@@ -257,8 +308,18 @@ final class ShelfModel {
         isLoadingHome = true
         defer { isLoadingHome = false }
         do {
-            libraries = try await withClient { try await $0.libraries() }
-            onDeck = try await withClient { try await $0.onDeck(libraryId: 0, page: 1, pageSize: 20) }.items
+            if isAudiobookshelfSession {
+                libraries = []
+                onDeck = []
+                let libs = try await withAbsClient { try await $0.libraries() }
+                absLibraries = libs.filter(\.isBookLibrary)
+                continueListening = try await withAbsClient { try await $0.itemsInProgress(limit: 25) }
+            } else {
+                absLibraries = []
+                continueListening = []
+                libraries = try await withClient { try await $0.libraries() }
+                onDeck = try await withClient { try await $0.onDeck(libraryId: 0, page: 1, pageSize: 20) }.items
+            }
             homeError = nil
         } catch {
             homeError = offlineAwareMessage(for: error)
@@ -266,8 +327,74 @@ final class ShelfModel {
     }
 
     func refreshTokensQuietly() async {
-        guard session != nil else { return }
+        guard let session, session.kind == .kavita else { return }
         try? await refreshSession()
+    }
+
+    func absItems(libraryId: String, page: Int = 0) async throws -> AbsLibraryItemsPage {
+        try await withAbsClient { try await $0.items(in: libraryId, page: page, limit: 50) }
+    }
+
+    func openAudiobook(_ item: AbsLibraryItem) {
+        activeAudiobook = AudiobookLaunch(id: item.id, title: item.title, author: item.author)
+    }
+
+    func absCoverURL(itemId: String) -> URL? {
+        guard let session, session.kind == .audiobookshelf,
+              let client = absClient else { return nil }
+        return client.coverURL(itemId: itemId, token: session.token)
+    }
+
+    func absCoverImage(itemId: String) async -> UIImage? {
+        guard let url = absCoverURL(itemId: itemId),
+              let client = absClient else { return nil }
+        if let cached = images.object(forKey: url as NSURL) {
+            return cached
+        }
+        do {
+            let data = try await client.data(from: url)
+            guard let image = UIImage(data: data) else { return nil }
+            images.setObject(image, forKey: url as NSURL)
+            return image
+        } catch {
+            return nil
+        }
+    }
+
+    func startAbsPlayback(itemId: String) async throws -> (AbsPlaybackSession, [URL]) {
+        let deviceId = session?.deviceId ?? "shelf"
+        let playback = try await withAbsClient { try await $0.startPlayback(itemId: itemId, deviceId: deviceId) }
+        let token = session?.token ?? ""
+        let urls = (playback.audioTracks ?? []).compactMap { track -> URL? in
+            guard let content = track.contentUrl else { return nil }
+            return absClient?.absoluteMediaURL(content, token: token)
+        }
+        guard !urls.isEmpty else {
+            throw KavitaError.transport("Audiobookshelf did not return playable audio tracks.")
+        }
+        return (playback, urls)
+    }
+
+    func syncAbsProgress(itemId: String, sessionId: String?, currentTime: Double, duration: Double, listened: Double) async {
+        guard isAudiobookshelfSession else { return }
+        let finished = duration > 0 && currentTime >= duration - 1
+        try? await withAbsClient {
+            try await $0.syncProgress(
+                itemId: itemId,
+                currentTime: currentTime,
+                duration: duration,
+                isFinished: finished
+            )
+        }
+        if let sessionId {
+            try? await withAbsClient {
+                try await $0.syncSession(sessionId: sessionId, currentTime: currentTime, timeListening: listened)
+            }
+        }
+    }
+
+    func closeAbsSession(_ sessionId: String) async {
+        try? await withAbsClient { try await $0.closeSession(sessionId: sessionId) }
     }
 
     func seriesPage(libraryId: Int, page: Int, pageSize: Int) async throws -> Page<Series> {
@@ -499,6 +626,7 @@ final class ShelfModel {
     }
 
     func syncDownloadProgressToServer() async {
+        guard isKavitaSession else { return }
         let pending = DownloadStore.loadAll().filter(\.needsSync)
         guard !pending.isEmpty, isOnline, client != nil else { return }
         var remainingErrors: [String] = []
@@ -1002,21 +1130,23 @@ final class ShelfModel {
             password: session.password,
             session: urlSession
         )
-        try await adopt(
+        try await adoptKavita(
             account: account,
             address: address,
             username: session.username,
             password: session.password,
-            deviceId: session.deviceId
+            deviceId: session.deviceId,
+            existingId: session.id
         )
     }
 
-    private func adopt(
+    private func adoptKavita(
         account: UserAccount,
         address: ServerAddress,
         username: String,
         password: String,
-        deviceId: String
+        deviceId: String,
+        existingId: String? = nil
     ) async throws {
         guard let token = account.token, !token.isEmpty,
               let refresh = account.refreshToken, !refresh.isEmpty else {
@@ -1033,6 +1163,8 @@ final class ShelfModel {
             throw KavitaError.unauthorized("Kavita did not return an API key.")
         }
         let stored = StoredSession(
+            id: existingId ?? UUID().uuidString,
+            kind: .kavita,
             serverURL: address.display,
             username: account.username ?? username,
             password: password,
@@ -1043,15 +1175,135 @@ final class ShelfModel {
             kavitaVersion: account.kavitaVersion
         )
         try KeychainStore.save(stored)
-        session = stored
-        client = provisional
-        prefilledServer = stored.serverURL
-        prefilledUsername = stored.username
+        applySession(stored)
+        reloadAccountsFromKeychain()
     }
 
-    private func makeClient(for session: StoredSession) -> KavitaClient? {
-        guard let address = try? ServerAddress(userInput: session.serverURL) else { return nil }
-        return KavitaClient(address: address, token: session.token, apiKey: session.apiKey, session: urlSession)
+    private func adoptAudiobookshelf(
+        login: AbsLoginResponse,
+        address: ServerAddress,
+        username: String,
+        password: String,
+        deviceId: String
+    ) throws {
+        guard let token = login.user.token, !token.isEmpty else {
+            throw KavitaError.unauthorized("Audiobookshelf did not return a session token.")
+        }
+        let stored = StoredSession(
+            kind: .audiobookshelf,
+            serverURL: address.display,
+            username: login.user.username ?? username,
+            password: password,
+            token: token,
+            refreshToken: "",
+            apiKey: "",
+            deviceId: deviceId,
+            kavitaVersion: login.serverSettings?.version
+        )
+        try KeychainStore.save(stored)
+        applySession(stored)
+        reloadAccountsFromKeychain()
+    }
+
+    private func applySession(_ stored: StoredSession) {
+        session = stored
+        bindClients(for: stored)
+        prefilledServer = stored.serverURL
+        prefilledUsername = stored.username
+        prefilledSource = stored.kind
+        libraries = []
+        onDeck = []
+        absLibraries = []
+        continueListening = []
+        activeReader = nil
+        activeAudiobook = nil
+        homeError = nil
+        readerSyncError = nil
+        images.removeAllObjects()
+        bookPages.removeAllObjects()
+        epubResources.removeAllObjects()
+        bookPrefetchTask?.cancel()
+        bookPrefetchTask = nil
+        imagePrefetchTask?.cancel()
+        imagePrefetchTask = nil
+    }
+
+    private func bindClients(for session: StoredSession) {
+        client = nil
+        absClient = nil
+        guard let address = try? ServerAddress(userInput: session.serverURL) else { return }
+        switch session.kind {
+        case .kavita:
+            client = KavitaClient(
+                address: address,
+                token: session.token,
+                apiKey: session.apiKey,
+                session: urlSession
+            )
+        case .audiobookshelf:
+            absClient = AudiobookshelfClient(
+                address: address,
+                token: session.token,
+                session: urlSession
+            )
+        }
+    }
+
+    private func reloadAccountsFromKeychain() {
+        accounts = (try? KeychainStore.loadAccounts().accounts) ?? accounts
+        if let active = try? KeychainStore.load() {
+            session = active
+        }
+    }
+
+    private func removeActiveAccountPreservingOthers() {
+        guard let id = session?.id else {
+            clearSessionState()
+            return
+        }
+        try? KeychainStore.deleteAccount(id: id)
+        let remaining = (try? KeychainStore.loadAccounts()) ?? KeychainAccounts(accounts: [], activeAccountId: nil)
+        accounts = remaining.accounts
+        if let next = remaining.active {
+            applySession(next)
+        } else {
+            clearSessionState()
+        }
+    }
+
+    private func clearSessionState() {
+        session = nil
+        client = nil
+        absClient = nil
+        libraries = []
+        onDeck = []
+        absLibraries = []
+        continueListening = []
+        activeReader = nil
+        activeAudiobook = nil
+        homeError = nil
+        readerSyncError = nil
+        prefilledServer = ""
+        prefilledUsername = ""
+        images.removeAllObjects()
+        bookPages.removeAllObjects()
+        epubResources.removeAllObjects()
+        bookPrefetchTask?.cancel()
+        bookPrefetchTask = nil
+        imagePrefetchTask?.cancel()
+        imagePrefetchTask = nil
+    }
+
+    private func withAbsClient<T>(_ work: (AudiobookshelfClient) async throws -> T) async throws -> T {
+        guard let absClient else {
+            throw KavitaError.unauthorized("Sign in to Audiobookshelf.")
+        }
+        do {
+            return try await work(absClient)
+        } catch KavitaError.unauthorized {
+            // ABS has no refresh-token flow; force a password re-login.
+            throw KavitaError.unauthorized("Sign in to Audiobookshelf again.")
+        }
     }
 }
 

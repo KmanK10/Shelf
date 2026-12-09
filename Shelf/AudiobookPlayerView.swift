@@ -1,0 +1,306 @@
+import AVFoundation
+import MediaPlayer
+import SwiftUI
+import ShelfCore
+
+struct AudiobookPlayerView: View {
+    var launch: AudiobookLaunch
+
+    @Environment(ShelfModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var player = AudiobookPlayerModel()
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 24) {
+                AbsCoverImage(itemId: launch.id)
+                    .frame(width: 240, height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(radius: 8, y: 4)
+                    .padding(.top, 24)
+
+                VStack(spacing: 6) {
+                    Text(launch.title)
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                    if !launch.author.isEmpty {
+                        Text(launch.author)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal)
+
+                VStack(spacing: 8) {
+                    Slider(
+                        value: Binding(
+                            get: { player.currentTime },
+                            set: { player.seek(to: $0) }
+                        ),
+                        in: 0...max(player.duration, 1)
+                    )
+                    HStack {
+                        Text(player.currentTime.clockString)
+                        Spacer()
+                        Text(player.duration.clockString)
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 24)
+
+                HStack(spacing: 36) {
+                    Button {
+                        player.skip(by: -30)
+                    } label: {
+                        Image(systemName: "gobackward.30")
+                            .font(.title)
+                    }
+                    Button {
+                        player.togglePlayPause()
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 64))
+                    }
+                    Button {
+                        player.skip(by: 30)
+                    } label: {
+                        Image(systemName: "goforward.30")
+                            .font(.title)
+                    }
+                }
+                .foregroundStyle(.primary)
+
+                Spacer()
+            }
+            .navigationTitle("Now Playing")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { close() }
+                }
+            }
+            .alert("Playback error", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { dismiss() }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .task {
+                await start()
+            }
+            .onDisappear {
+                player.stop()
+            }
+        }
+    }
+
+    private func start() async {
+        do {
+            let (session, urls) = try await model.startAbsPlayback(itemId: launch.id)
+            player.sessionIdToClose = session.id
+            player.onProgress = { current, duration, listened in
+                Task {
+                    await model.syncAbsProgress(
+                        itemId: launch.id,
+                        sessionId: session.id,
+                        currentTime: current,
+                        duration: duration,
+                        listened: listened
+                    )
+                }
+            }
+            try player.load(
+                urls: urls,
+                title: launch.title,
+                artist: launch.author,
+                durationHint: session.duration ?? 0,
+                startAt: session.currentTime ?? session.startTime ?? 0
+            )
+            player.play()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func close() {
+        let sessionId = player.sessionIdToClose
+        player.stop()
+        if let sessionId {
+            Task { await model.closeAbsSession(sessionId) }
+        }
+        model.activeAudiobook = nil
+        dismiss()
+    }
+}
+
+@MainActor
+@Observable
+final class AudiobookPlayerModel {
+    private var queue: AVQueuePlayer?
+    private var timeObserver: Any?
+    private var syncTask: Task<Void, Never>?
+    private var listened: Double = 0
+    private var lastTick: Date?
+    var sessionIdToClose: String?
+    var onProgress: ((Double, Double, Double) -> Void)?
+
+    private(set) var currentTime: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var isPlaying = false
+
+    func load(urls: [URL], title: String, artist: String, durationHint: Double, startAt: Double) throws {
+        stop()
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        try AVAudioSession.sharedInstance().setActive(true)
+
+        let items = urls.map { AVPlayerItem(url: $0) }
+        let player = AVQueuePlayer(items: items)
+        queue = player
+        duration = durationHint > 1 ? durationHint : {
+            let summed = items.reduce(0.0) { partial, item in
+                let value = item.asset.duration.seconds
+                return partial + (value.isFinite ? value : 0)
+            }
+            return summed > 0 ? summed : 1
+        }()
+        if startAt > 0 {
+            seek(to: startAt)
+        }
+        configureNowPlaying(title: title, artist: artist)
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            guard let self else { return }
+            Task { @MainActor in
+                self.currentTime = time.seconds.isFinite ? time.seconds : 0
+                self.isPlaying = player.rate > 0
+                if self.isPlaying {
+                    let now = Date()
+                    if let last = self.lastTick {
+                        self.listened += now.timeIntervalSince(last)
+                    }
+                    self.lastTick = now
+                } else {
+                    self.lastTick = nil
+                }
+                self.updateNowPlayingElapsed()
+            }
+        }
+        syncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.onProgress?(self.currentTime, max(self.duration, 1), self.listened)
+            }
+        }
+        remoteCommands()
+    }
+
+    func play() {
+        queue?.play()
+        isPlaying = true
+        lastTick = Date()
+    }
+
+    func togglePlayPause() {
+        guard let queue else { return }
+        if queue.rate > 0 {
+            queue.pause()
+            isPlaying = false
+            lastTick = nil
+        } else {
+            queue.play()
+            isPlaying = true
+            lastTick = Date()
+        }
+    }
+
+    func skip(by seconds: Double) {
+        seek(to: max(0, min(currentTime + seconds, max(duration, 1))))
+    }
+
+    func seek(to time: Double) {
+        let cm = CMTime(seconds: time, preferredTimescale: 600)
+        queue?.seek(to: cm)
+        currentTime = time
+        updateNowPlayingElapsed()
+    }
+
+    func stop() {
+        syncTask?.cancel()
+        syncTask = nil
+        if let observer = timeObserver, let queue {
+            queue.removeTimeObserver(observer)
+        }
+        timeObserver = nil
+        queue?.pause()
+        queue?.removeAllItems()
+        queue = nil
+        isPlaying = false
+        lastTick = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func configureNowPlaying(title: String, artist: String) {
+        var info = [String: Any]()
+        info[MPMediaItemPropertyTitle] = title
+        info[MPMediaItemPropertyArtist] = artist
+        info[MPMediaItemPropertyPlaybackDuration] = duration
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func updateNowPlayingElapsed() {
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func remoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.skipForwardCommand.removeTarget(nil)
+        center.skipBackwardCommand.removeTarget(nil)
+        center.playCommand.addTarget { [weak self] _ in
+            self?.play()
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.queue?.pause()
+            self?.isPlaying = false
+            return .success
+        }
+        center.skipForwardCommand.preferredIntervals = [30]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            self?.skip(by: 30)
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [30]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            self?.skip(by: -30)
+            return .success
+        }
+    }
+}
+
+private extension Double {
+    var clockString: String {
+        guard isFinite, !isNaN else { return "0:00" }
+        let total = Int(self.rounded())
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}

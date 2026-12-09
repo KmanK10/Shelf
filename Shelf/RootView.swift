@@ -31,18 +31,30 @@ struct RootView: View {
         .fullScreenCover(item: Bindable(model).activeReader) { launch in
             ReaderScreen(launch: launch)
         }
+        .fullScreenCover(item: Bindable(model).activeAudiobook) { launch in
+            AudiobookPlayerView(launch: launch)
+        }
     }
 }
 
 struct MainTabView: View {
+    @Environment(ShelfModel.self) private var model
+
     var body: some View {
         TabView {
             HomeView()
-                .tabItem { Label("Library", systemImage: "books.vertical") }
-            SearchView()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-            DownloadsView()
-                .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                .tabItem {
+                    Label(
+                        model.isAudiobookshelfSession ? "Listen" : "Library",
+                        systemImage: model.isAudiobookshelfSession ? "headphones" : "books.vertical"
+                    )
+                }
+            if model.isKavitaSession {
+                SearchView()
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                DownloadsView()
+                    .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+            }
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }

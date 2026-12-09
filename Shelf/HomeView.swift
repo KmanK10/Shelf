@@ -16,14 +16,21 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if !model.isOnline {
-                        Text("You’re offline. Library updates need Kavita; open Downloads for saved chapters.")
+                        Text(model.isAudiobookshelfSession
+                              ? "You’re offline. Audiobookshelf needs a network connection."
+                              : "You’re offline. Library updates need Kavita; open Downloads for saved chapters.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
                     }
 
-                    continueReadingSection
-                    librariesSection
+                    if model.isAudiobookshelfSession {
+                        continueListeningSection
+                        absLibrariesSection
+                    } else {
+                        continueReadingSection
+                        librariesSection
+                    }
 
                     if let homeError = model.homeError {
                         Text(homeError)
@@ -36,7 +43,7 @@ struct HomeView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Shelf")
             .overlay {
-                if model.isLoadingHome && model.libraries.isEmpty {
+                if model.isLoadingHome && model.libraries.isEmpty && model.absLibraries.isEmpty {
                     ProgressView()
                 }
             }
@@ -53,6 +60,88 @@ struct HomeView: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(actionError ?? "")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var continueListeningSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Continue Listening")
+                .font(.title3.weight(.semibold))
+                .padding(.horizontal)
+
+            if model.continueListening.isEmpty && model.homeError == nil && !model.isLoadingHome {
+                Text("Audiobooks you have started will show up here.")
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(model.continueListening) { item in
+                            Button {
+                                model.openAudiobook(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    AbsCoverImage(itemId: item.id)
+                                        .frame(width: 112, height: 112)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    Text(item.title)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .frame(width: 112, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var absLibrariesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Libraries")
+                .font(.title3.weight(.semibold))
+                .padding(.horizontal)
+
+            if model.absLibraries.isEmpty && !model.isLoadingHome {
+                Text(model.homeError == nil ? "No book libraries yet." : "Libraries could not be loaded.")
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(model.absLibraries) { library in
+                        NavigationLink {
+                            AudiobookLibraryView(library: library)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "headphones")
+                                    .frame(width: 44, height: 44)
+                                    .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                                Text(library.name)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal)
+                            .padding(.vertical, 10)
+                        }
+                        if library.id != model.absLibraries.last?.id {
+                            Divider().padding(.leading, 72)
+                        }
+                    }
+                }
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal)
             }
         }
     }
@@ -149,7 +238,6 @@ struct HomeView: View {
 
     @ViewBuilder
     private func downloadMenuButton(for series: Series) -> some View {
-        // Continue Reading points at one chapter; match a download for this series when present.
         if let item = model.downloads.first(where: { $0.seriesId == series.id }) {
             if model.isDownloading(chapterId: item.chapterId) {
                 Text("Downloading…")

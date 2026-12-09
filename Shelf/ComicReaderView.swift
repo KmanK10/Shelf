@@ -66,6 +66,7 @@ struct ComicReaderView: View {
                 usesDarkPage: usesDarkPage,
                 loadImage: { page in
                     await model.pageImage(
+                        accountId: launch.accountId,
                         chapterId: launch.chapterId,
                         page: page,
                         localPageURLs: launch.localPageURLs
@@ -98,6 +99,7 @@ struct ComicReaderView: View {
 
     private func prefetchAroundCurrentPage() {
         model.prefetchPageImages(
+            accountId: launch.accountId,
             chapterId: launch.chapterId,
             around: currentPage,
             pageCount: max(launch.pageCount, 1),
@@ -136,6 +138,7 @@ struct ComicReaderView: View {
 
     private func openChapter(_ chapter: Chapter, page: Int?) {
         onAdvance(model.makeLaunch(
+            accountId: launch.accountId,
             chapter: chapter,
             seriesId: launch.seriesId,
             libraryId: launch.libraryId,

@@ -153,13 +153,35 @@ final class DecodingTests: XCTestCase {
           "libraries": [{ "id": 2, "name": "Books", "type": 2 }],
           "series": [{ "seriesId": 4, "name": "Original", "localizedName": "Localized", "format": 4, "libraryId": 2 }],
           "persons": [],
-          "files": []
+          "files": [],
+          "chapters": [{
+            "id": 88,
+            "titleName": "Rumors",
+            "volumeId": 9,
+            "files": [{ "id": 3, "pages": 20, "format": 1 }]
+          }]
         }
         """.data(using: .utf8)!
         let search = try JSONDecoder().decode(SearchResultGroup.self, from: searchJSON)
         XCTAssertEqual(search.series?.first?.displayName, "Localized")
         XCTAssertEqual(search.series?.first?.format, .pdf)
+        XCTAssertTrue(search.series?.first?.looksLikeSeries == true)
         XCTAssertEqual(search.libraries?.first?.displayType, "Books")
+        XCTAssertEqual(search.chapters?.first?.displayTitle, "Rumors")
+        XCTAssertEqual(search.chapters?.first?.resolvedFormat.mediaLabel, "Comic")
+
+        let singleWork = try JSONDecoder().decode(SearchHit.self, from: """
+        { "seriesId": 5, "name": "Standalone", "format": 3, "volumeCount": 1, "chapterCount": 1 }
+        """.data(using: .utf8)!)
+        XCTAssertFalse(singleWork.looksLikeSeries)
+        XCTAssertTrue(singleWork.isOneOffWork)
+        XCTAssertEqual(singleWork.format?.mediaLabel, "Book")
+
+        let multi = try JSONDecoder().decode(SearchHit.self, from: """
+        { "seriesId": 6, "name": "Run", "format": 1, "volumeCount": 1, "chapterCount": 12 }
+        """.data(using: .utf8)!)
+        XCTAssertTrue(multi.looksLikeSeries)
+        XCTAssertFalse(multi.isOneOffWork)
     }
 
     func testUnknownFormatDoesNotFailDecode() throws {
@@ -437,17 +459,17 @@ final class KavitaClientTests: XCTestCase {
         }
     }
 
-    private static func session() -> URLSession {
+    fileprivate static func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockURLProtocol.self]
         return URLSession(configuration: configuration)
     }
 
-    private static func response(url: URL, status: Int, headers: [String: String] = ["Content-Type": "application/json"]) -> HTTPURLResponse {
+    fileprivate static func response(url: URL, status: Int, headers: [String: String] = ["Content-Type": "application/json"]) -> HTTPURLResponse {
         HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
     }
 
-    private static func bodyData(from request: URLRequest) throws -> Data {
+    fileprivate static func bodyData(from request: URLRequest) throws -> Data {
         if let body = request.httpBody {
             return body
         }
@@ -463,6 +485,61 @@ final class KavitaClientTests: XCTestCase {
             data.append(buffer, count: count)
         }
         return data
+    }
+}
+
+final class AudiobookshelfClientTests: XCTestCase {
+    override func tearDown() {
+        MockURLProtocol.handler = nil
+        super.tearDown()
+    }
+
+    func testLoginPostsToOriginLoginNotApi() async throws {
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/login")
+            XCTAssertEqual(request.httpMethod, "POST")
+            let body = try JSONSerialization.jsonObject(with: try KavitaClientTests.bodyData(from: request)) as? [String: String]
+            XCTAssertEqual(body?["username"], "root")
+            let json = """
+            {"user":{"id":"root","username":"root","token":"abs-token"},"serverSettings":{"version":"2.2.5"}}
+            """.data(using: .utf8)!
+            return (KavitaClientTests.response(url: request.url!, status: 200), json)
+        }
+        let address = try ServerAddress(userInput: "https://abs.example")
+        let login = try await AudiobookshelfClient.login(
+            address: address,
+            username: "root",
+            password: "secret",
+            session: KavitaClientTests.session()
+        )
+        XCTAssertEqual(login.user.token, "abs-token")
+        XCTAssertEqual(login.serverSettings?.version, "2.2.5")
+    }
+
+    func testLibrariesDecodeWrappedPayload() async throws {
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer abs-token")
+            XCTAssertTrue(request.url?.path.hasSuffix("/api/libraries") == true)
+            let json = """
+            {"libraries":[{"id":"lib_1","name":"Audiobooks","mediaType":"book"},{"id":"lib_2","name":"Podcasts","mediaType":"podcast"}]}
+            """.data(using: .utf8)!
+            return (KavitaClientTests.response(url: request.url!, status: 200), json)
+        }
+        let address = try ServerAddress(userInput: "https://abs.example")
+        let client = AudiobookshelfClient(address: address, token: "abs-token", session: KavitaClientTests.session())
+        let libraries = try await client.libraries()
+        XCTAssertEqual(libraries.count, 2)
+        XCTAssertTrue(libraries[0].isBookLibrary)
+        XCTAssertFalse(libraries[1].isBookLibrary)
+    }
+
+    func testAbsoluteMediaURLAppendsToken() throws {
+        let address = try ServerAddress(userInput: "https://abs.example")
+        let client = AudiobookshelfClient(address: address, token: "abs-token")
+        let url = client.absoluteMediaURL("/s/item/li_1/track.m4b", token: "abs-token")
+        XCTAssertEqual(url?.host, "abs.example")
+        XCTAssertEqual(url?.path, "/s/item/li_1/track.m4b")
+        XCTAssertTrue(url?.query?.contains("token=abs-token") == true)
     }
 }
 

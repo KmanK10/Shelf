@@ -12,13 +12,13 @@ extension KavitaError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidServerURL:
-            return "Enter a Kavita server URL, such as https://kavita.example."
+            return "Enter a server URL, such as https://kavita.example or https://abs.example."
         case .unauthorized(let message):
-            return message.isEmpty ? "Kavita rejected the sign-in." : message
+            return message.isEmpty ? "The server rejected the sign-in." : message
         case .http(let code, let message):
-            return message.isEmpty ? "Kavita returned HTTP \(code)." : message
+            return message.isEmpty ? "The server returned HTTP \(code)." : message
         case .decoding(let message):
-            return "Shelf could not read Kavita's response. \(message)"
+            return "Shelf could not read the server response. \(message)"
         case .transport(let message):
             return message
         }

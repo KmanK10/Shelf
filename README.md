@@ -1,6 +1,6 @@
 # Shelf
 
-Shelf is a native SwiftUI iPhone app for a self-hosted [Kavita](https://www.kavitareader.com) server. It signs in with Kavita's account login, browses libraries, and reads comics, EPUBs, and PDFs. Reading position is written through the same KOReader progress API that KOReader on a Kindle uses, so the page stays in sync.
+Shelf is a native SwiftUI iPhone app for self-hosted reading and listening servers. It started as a [Kavita](https://www.kavitareader.com) client (comics, EPUBs, PDFs, KOReader progress sync) and now also signs into [Audiobookshelf](https://www.audiobookshelf.org) for audiobook playback. You can keep multiple Kavita and Audiobookshelf accounts in the Keychain and switch between them in Settings. Generic OPDS is not implemented yet (needs a server to verify against).
 
 The client was checked against Kavita's OpenAPI document on the `develop` branch (reported as 0.9.1.10) and the matching server controllers. Routes are the documented ones, not guesses.
 
@@ -78,8 +78,9 @@ In Xcode, Product → Test runs the ShelfTests target, which compiles those same
 
 ## Not in this version
 
-- OPDS browsing, annotations, and reading lists
-- An offline library. Download hands Kavita’s chapter file to the share sheet.
+- Generic OPDS browsing (Kavita and Audiobookshelf use their native APIs)
+- Annotations and reading lists
+- Offline Audiobookshelf downloads
 - Generating KOReader XPath from an arbitrary scroll position inside an EPUB spine item
 - A bundled EPUB renderer
 

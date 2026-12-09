@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 struct SeriesDetailView: View {
+    var accountId: String
     var series: Series
 
     @Environment(ShelfModel.self) private var model
@@ -33,10 +34,11 @@ struct SeriesDetailView: View {
             ForEach(chapters, id: \.chapter.id) { item in
                 HStack(spacing: 12) {
                     NavigationLink {
-                        ChapterDetailView(series: series, chapter: item.chapter)
+                        ChapterDetailView(accountId: accountId, series: series, chapter: item.chapter)
                     } label: {
                         HStack(spacing: 12) {
                             CoverImage(
+                                accountId: accountId,
                                 kind: .chapter(item.chapter.id),
                                 volumeId: item.chapter.volumeId,
                                 fallbackSeriesId: series.id
@@ -61,18 +63,28 @@ struct SeriesDetailView: View {
                     ChapterMenu(
                         chapter: item.chapter,
                         isDownloaded: model.isDownloaded(chapterId: item.chapter.id),
-                        isDownloading: model.isDownloading(chapterId: item.chapter.id)
+                        isDownloading: model.isDownloading(chapterId: item.chapter.id),
+                        downloadProgress: model.downloadProgress(chapterId: item.chapter.id)
                     ) { fromStart in
-                        model.open(chapter: item.chapter, series: series, fromStart: fromStart)
+                        model.open(chapter: item.chapter, series: series, accountId: accountId, fromStart: fromStart)
                     } onMarkRead: {
                         Task { await mark(item.chapter, read: true) }
                     } onMarkUnread: {
                         Task { await mark(item.chapter, read: false) }
                     } onDownload: {
-                        Task { await download(item.chapter) }
+                        model.toggleChapterDownload(item.chapter, series: series, accountId: accountId)
                     } onRemoveDownload: {
                         Task { await removeDownload(item.chapter) }
+                    } onCancelDownload: {
+                        model.cancelChapterDownload(chapterId: item.chapter.id)
                     }
+                }
+            }
+
+            if let source = model.sourceAttribution(accountId: accountId) {
+                Section {
+                    LabeledContent("Server", value: source.server)
+                    LabeledContent("Username", value: source.username)
                 }
             }
         }
@@ -112,7 +124,7 @@ struct SeriesDetailView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            volumes = try await model.volumes(seriesId: series.id)
+            volumes = try await model.volumes(accountId: accountId, seriesId: series.id)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -124,19 +136,11 @@ struct SeriesDetailView: View {
         defer { isWorking = false }
         do {
             if read {
-                try await model.markChapterRead(seriesId: series.id, chapterId: chapter.id)
+                try await model.markChapterRead(accountId: accountId, seriesId: series.id, chapterId: chapter.id)
             } else {
-                try await model.markChapterUnread(seriesId: series.id, chapterId: chapter.id)
+                try await model.markChapterUnread(accountId: accountId, seriesId: series.id, chapterId: chapter.id)
             }
             await load()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func download(_ chapter: Chapter) async {
-        do {
-            _ = try await model.downloadChapter(chapter, series: series)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -155,11 +159,13 @@ struct ChapterMenu: View {
     var chapter: Chapter
     var isDownloaded: Bool
     var isDownloading: Bool
+    var downloadProgress: Double? = nil
     var onRead: (Bool) -> Void
     var onMarkRead: () -> Void
     var onMarkUnread: () -> Void
     var onDownload: () -> Void
     var onRemoveDownload: () -> Void
+    var onCancelDownload: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -174,7 +180,13 @@ struct ChapterMenu: View {
                 Button("Mark as Unread", action: onMarkUnread)
             }
             if isDownloading {
-                Text("Downloading…")
+                Button("Cancel Download", role: .destructive) {
+                    if let onCancelDownload {
+                        onCancelDownload()
+                    } else {
+                        onDownload()
+                    }
+                }
             } else if isDownloaded {
                 Button("Remove Download", role: .destructive, action: onRemoveDownload)
             } else {
@@ -182,7 +194,8 @@ struct ChapterMenu: View {
             }
         } label: {
             if isDownloading {
-                ProgressView()
+                ProgressView(value: downloadProgress ?? 0)
+                    .progressViewStyle(.circular)
                     .frame(width: 44, height: 44)
             } else {
                 Image(systemName: "ellipsis")
@@ -192,7 +205,6 @@ struct ChapterMenu: View {
             }
         }
         .buttonStyle(.borderless)
-        .disabled(isDownloading)
         .accessibilityLabel("Actions")
     }
 }

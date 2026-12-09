@@ -91,7 +91,7 @@ public struct TokenPair: Codable, Sendable, Equatable {
     public var refreshToken: String?
 }
 
-public struct Library: Decodable, Identifiable, Sendable, Equatable {
+public struct Library: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var id: Int
     public var name: String?
     public var type: LibraryType?
@@ -401,7 +401,7 @@ public struct BookChapterItem: Decodable, Sendable, Equatable {
     public var children: [BookChapterItem]?
 }
 
-public struct SearchHit: Decodable, Identifiable, Sendable, Equatable {
+public struct SearchHit: Decodable, Identifiable, Sendable, Equatable, Hashable {
     public var seriesId: Int
     public var name: String?
     public var localizedName: String?
@@ -409,6 +409,8 @@ public struct SearchHit: Decodable, Identifiable, Sendable, Equatable {
     public var format: MangaFormat?
     public var libraryId: Int?
     public var libraryName: String?
+    public var volumeCount: Int?
+    public var chapterCount: Int?
 
     public var id: Int { seriesId }
 
@@ -421,11 +423,42 @@ public struct SearchHit: Decodable, Identifiable, Sendable, Equatable {
         }
         return "Untitled"
     }
+
+    /// True multi-item series. One volume/chapter (or a lone chapter under a loose-leaf volume)
+    /// is treated as an individual work in search.
+    public var looksLikeSeries: Bool {
+        let chapters = chapterCount ?? 0
+        let volumes = volumeCount ?? 0
+        if chapterCount == nil && volumeCount == nil {
+            // Older payloads without counts: assume series until search collapses one-offs.
+            return true
+        }
+        return chapters > 1 || volumes > 1
+    }
+
+    /// Single-book / single-comic Kavita “series” folder.
+    public var isOneOffWork: Bool {
+        !looksLikeSeries && (chapterCount != nil || volumeCount != nil)
+    }
 }
 
 public struct SearchResultGroup: Decodable, Sendable, Equatable {
     public var libraries: [Library]?
     public var series: [SearchHit]?
+    public var chapters: [Chapter]?
+}
+
+extension MangaFormat {
+    public var mediaLabel: String {
+        switch self {
+        case .epub, .pdf:
+            return "Book"
+        case .image, .archive:
+            return "Comic"
+        case .unknown:
+            return "Reading"
+        }
+    }
 }
 
 public struct ReadingProgress: Decodable, Sendable, Equatable {

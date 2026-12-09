@@ -77,7 +77,7 @@ struct ReaderFrame<Content: View>: View {
                 }
             }
             .sheet(isPresented: $showsChapters) {
-                ChaptersSheet(seriesId: launch.seriesId, currentChapterId: launch.chapterId) { chapter in
+                ChaptersSheet(accountId: launch.accountId, seriesId: launch.seriesId, currentChapterId: launch.chapterId) { chapter in
                     showsChapters = false
                     guard chapter.id != launch.chapterId else { return }
                     onOpenChapter(chapter, nil)
@@ -257,9 +257,10 @@ struct ReaderFrame<Content: View>: View {
         Task {
             do {
                 if let currentBookmark {
-                    try await model.removeBookmark(currentBookmark)
+                    try await model.removeBookmark(accountId: launch.accountId, currentBookmark)
                 } else {
                     try await model.addBookmark(
+                        accountId: launch.accountId,
                         seriesId: launch.seriesId,
                         volumeId: launch.volumeId,
                         chapterId: launch.chapterId,
@@ -274,7 +275,7 @@ struct ReaderFrame<Content: View>: View {
     }
 
     private func reloadBookmarks() async {
-        bookmarks = (try? await model.seriesBookmarks(seriesId: launch.seriesId)) ?? []
+        bookmarks = (try? await model.seriesBookmarks(accountId: launch.accountId, seriesId: launch.seriesId)) ?? []
     }
 
     private func jump(to bookmark: PageBookmark) {
@@ -283,7 +284,7 @@ struct ReaderFrame<Content: View>: View {
             return
         }
         Task {
-            guard let chapter = try? await model.chapter(id: bookmark.chapterId) else { return }
+            guard let chapter = try? await model.chapter(accountId: launch.accountId, id: bookmark.chapterId) else { return }
             onOpenChapter(chapter, bookmark.page)
         }
     }
@@ -327,6 +328,7 @@ private struct BookmarksSheet: View {
 }
 
 private struct ChaptersSheet: View {
+    var accountId: String?
     var seriesId: Int
     var currentChapterId: Int
     var onSelect: (Chapter) -> Void
@@ -370,7 +372,7 @@ private struct ChaptersSheet: View {
             }
             .task {
                 do {
-                    volumes = try await model.volumes(seriesId: seriesId)
+                    volumes = try await model.volumes(accountId: accountId, seriesId: seriesId)
                 } catch {
                     errorMessage = error.localizedDescription
                 }

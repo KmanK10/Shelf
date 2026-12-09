@@ -2,6 +2,7 @@ import SwiftUI
 import ShelfCore
 
 struct ChapterDetailView: View {
+    var accountId: String
     var series: Series
     var chapter: Chapter
 
@@ -11,7 +12,8 @@ struct ChapterDetailView: View {
     @State private var errorMessage: String?
     @State private var isWorking = false
 
-    init(series: Series, chapter: Chapter) {
+    init(accountId: String, series: Series, chapter: Chapter) {
+        self.accountId = accountId
         self.series = series
         self.chapter = chapter
         _detail = State(initialValue: chapter)
@@ -22,6 +24,7 @@ struct ChapterDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .top, spacing: 16) {
                     CoverImage(
+                        accountId: accountId,
                         kind: .chapter(detail.id),
                         volumeId: detail.volumeId,
                         fallbackSeriesId: series.id
@@ -54,7 +57,7 @@ struct ChapterDetailView: View {
                 VStack(spacing: 10) {
                     if detail.canResume {
                         Button {
-                            model.open(chapter: detail, series: series, fromStart: false)
+                            model.open(chapter: detail, series: series, accountId: accountId, fromStart: false)
                         } label: {
                             Label("Resume", systemImage: "book")
                                 .frame(maxWidth: .infinity)
@@ -63,7 +66,7 @@ struct ChapterDetailView: View {
                         .controlSize(.large)
 
                         Button {
-                            model.open(chapter: detail, series: series, fromStart: true)
+                            model.open(chapter: detail, series: series, accountId: accountId, fromStart: true)
                         } label: {
                             Label("Start from Beginning", systemImage: "arrow.counterclockwise")
                                 .frame(maxWidth: .infinity)
@@ -71,7 +74,7 @@ struct ChapterDetailView: View {
                         .buttonStyle(.bordered)
                     } else {
                         Button {
-                            model.open(chapter: detail, series: series, fromStart: true)
+                            model.open(chapter: detail, series: series, accountId: accountId, fromStart: true)
                         } label: {
                             Label("Start from Beginning", systemImage: "book")
                                 .frame(maxWidth: .infinity)
@@ -122,6 +125,10 @@ struct ChapterDetailView: View {
                     metadataRow("ISBN", nonempty(detail.isbn))
                     metadataRow("Age rating", ageRatingText(detail.ageRating ?? metadata?.ageRating))
                     metadataRow("Status", publicationStatusText(detail.publicationStatus ?? metadata?.publicationStatus))
+                    if let source = model.sourceAttribution(accountId: accountId) {
+                        metadataRow("Server", source.server)
+                        metadataRow("Username", source.username)
+                    }
                 }
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
 
@@ -150,18 +157,11 @@ struct ChapterDetailView: View {
 
     @ViewBuilder
     private var downloadButton: some View {
-        if model.isDownloading(chapterId: detail.id) {
-            HStack {
-                ProgressView()
-                Text("Downloading")
-                    .font(.body.weight(.semibold))
-                Spacer()
-            }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        } else if model.isDownloaded(chapterId: detail.id) {
+        let isDownloading = model.downloadingChapterIds.contains(detail.id)
+        let isDownloaded = model.downloads.contains { $0.chapterId == detail.id }
+        let downloadFraction = model.downloadProgressById["chapter:\(detail.id)"] ?? 0
+
+        if isDownloaded, !isDownloading {
             Button {
                 Task { await removeDownload() }
             } label: {
@@ -170,15 +170,34 @@ struct ChapterDetailView: View {
             }
             .buttonStyle(.bordered)
             .disabled(isWorking)
+            .id("chapter-download-remove-\(detail.id)")
         } else {
             Button {
-                Task { await download() }
+                errorMessage = nil
+                model.toggleChapterDownload(detail, series: series, accountId: accountId)
             } label: {
-                Label("Download", systemImage: "square.and.arrow.down")
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 10) {
+                    if isDownloading {
+                        ProgressView(value: downloadFraction)
+                            .progressViewStyle(.circular)
+                        Text("Cancel Download")
+                            .font(.body.weight(.semibold))
+                        Spacer(minLength: 0)
+                        Text("\(Int((downloadFraction * 100).rounded()))%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("Download", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .disabled(isWorking)
+            .id("chapter-download-\(detail.id)-\(isDownloading)-\(isDownloaded)")
+            .accessibilityLabel(isDownloading ? "Cancel download" : "Download")
+            .accessibilityValue(isDownloading ? "\(Int((downloadFraction * 100).rounded())) percent" : "")
         }
     }
 
@@ -213,8 +232,8 @@ struct ChapterDetailView: View {
     }
 
     private func load() async {
-        async let chapterTask = try? model.chapter(id: chapter.id)
-        async let metadataTask = try? model.seriesMetadata(seriesId: series.id)
+        async let chapterTask = try? model.chapter(accountId: accountId, id: chapter.id)
+        async let metadataTask = try? model.seriesMetadata(accountId: accountId, seriesId: series.id)
         if let fresh = await chapterTask {
             detail = fresh
         }
@@ -226,22 +245,13 @@ struct ChapterDetailView: View {
         defer { isWorking = false }
         do {
             if read {
-                try await model.markChapterRead(seriesId: series.id, chapterId: detail.id)
+                try await model.markChapterRead(accountId: accountId, seriesId: series.id, chapterId: detail.id)
             } else {
-                try await model.markChapterUnread(seriesId: series.id, chapterId: detail.id)
+                try await model.markChapterUnread(accountId: accountId, seriesId: series.id, chapterId: detail.id)
             }
-            if let fresh = try? await model.chapter(id: detail.id) {
+            if let fresh = try? await model.chapter(accountId: accountId, id: detail.id) {
                 detail = fresh
             }
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func download() async {
-        do {
-            _ = try await model.downloadChapter(detail, series: series)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

@@ -94,7 +94,7 @@ struct EpubReaderView: View {
                             usesDarkPage: usesDarkPage,
                             chromeTopInset: chromeTop,
                             chromeBottomInset: chromeBottom,
-                            resourceHandler: model.makeEpubResourceHandler(),
+                            resourceHandler: model.makeEpubResourceHandler(accountId: launch.accountId),
                             goBackToken: webBackToken,
                             onToggleChrome: { showsChrome.toggle() },
                             onSwipePage: { forward in
@@ -174,6 +174,7 @@ struct EpubReaderView: View {
 
     private func openChapter(_ chapter: Chapter, page: Int?) {
         onAdvance(model.makeLaunch(
+            accountId: launch.accountId,
             chapter: chapter,
             seriesId: launch.seriesId,
             libraryId: launch.libraryId,
@@ -206,13 +207,14 @@ struct EpubReaderView: View {
                 htmlBaseURL = nil
             } else {
                 // Serve from memory when prefetched so swipes feel like a download.
-                let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
+                let fragment = try await model.bookPage(accountId: launch.accountId, chapterId: launch.chapterId, page: currentPage)
                 guard generation == loadGeneration else { return }
                 html = EpubHTML.document(from: fragment)
                 htmlBaseURL = nil
                 localFileURL = nil
                 localRootURL = nil
                 model.prefetchBookPages(
+                    accountId: launch.accountId,
                     chapterId: launch.chapterId,
                     around: currentPage,
                     pageCount: max(launch.pageCount, 1),
@@ -232,7 +234,7 @@ struct EpubReaderView: View {
             chapters = []
             return
         }
-        chapters = (try? await model.bookChapters(chapterId: launch.chapterId)) ?? []
+        chapters = (try? await model.bookChapters(accountId: launch.accountId, chapterId: launch.chapterId)) ?? []
     }
 
     private func scheduleSave() {

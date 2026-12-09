@@ -63,6 +63,20 @@ struct SettingsView: View {
                     }
                 }
 
+                if model.hasAudiobookshelfAccounts {
+                    Section {
+                        Picker("Skip interval", selection: Bindable(model).skipInterval) {
+                            ForEach(SkipInterval.allCases) { interval in
+                                Text(interval.title).tag(interval)
+                            }
+                        }
+                    } header: {
+                        Text("Audiobooks")
+                    } footer: {
+                        Text("Used by the skip buttons in the player and on the lock screen. Chapter skip appears when a book has chapter markers or multiple tracks.")
+                    }
+                }
+
                 Section {
                     Toggle("Allow untrusted certificates", isOn: Bindable(model).allowUntrustedCertificates)
                 } footer: {

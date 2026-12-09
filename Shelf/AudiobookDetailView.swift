@@ -191,6 +191,9 @@ struct AudiobookDetailView: View {
     }
 
     private var trackCountText: String? {
+        if let count = detail.media?.chapters?.count, count > 0 {
+            return "\(count) chapters"
+        }
         if let count = detail.media?.numTracks, count > 0 {
             return "\(count)"
         }

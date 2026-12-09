@@ -8,6 +8,24 @@ enum ShelfDefaults {
     static let direction = "readingDirection"
     static let allowUntrusted = "allowUntrustedCertificates"
     static let appearance = "appAppearance"
+    static let skipInterval = "audiobookSkipInterval"
+}
+
+enum SkipInterval: Int, CaseIterable, Identifiable {
+    case ten = 10
+    case fifteen = 15
+    case thirty = 30
+    case fortyFive = 45
+    case sixty = 60
+
+    var id: Int { rawValue }
+
+    var title: String { "\(rawValue) seconds" }
+
+    var seconds: Double { Double(rawValue) }
+
+    /// SF Symbol suffix used by `gobackward.*` / `goforward.*`.
+    var symbolName: String { "\(rawValue)" }
 }
 
 enum ReadingDirection: String, CaseIterable, Identifiable {
@@ -149,6 +167,13 @@ final class ShelfModel {
         }
     }
 
+    /// How far skip back/forward jumps in the audiobook player (and lock-screen skip).
+    var skipInterval: SkipInterval {
+        didSet {
+            UserDefaults.standard.set(skipInterval.rawValue, forKey: ShelfDefaults.skipInterval)
+        }
+    }
+
     @ObservationIgnored private var kavitaClients: [String: KavitaClient] = [:]
     @ObservationIgnored private var absClients: [String: AudiobookshelfClient] = [:]
     @ObservationIgnored private var didRestore = false
@@ -167,9 +192,11 @@ final class ShelfModel {
         let storedDirection = UserDefaults.standard.string(forKey: ShelfDefaults.direction) ?? ""
         let storedAppearance = UserDefaults.standard.string(forKey: ShelfDefaults.appearance) ?? ""
         let allowUntrusted = UserDefaults.standard.bool(forKey: ShelfDefaults.allowUntrusted)
+        let storedSkip = UserDefaults.standard.object(forKey: ShelfDefaults.skipInterval) as? Int
         readingDirection = ReadingDirection(rawValue: storedDirection) ?? .leftToRight
         appearance = AppAppearance(rawValue: storedAppearance) ?? .system
         allowUntrustedCertificates = allowUntrusted
+        skipInterval = storedSkip.flatMap(SkipInterval.init(rawValue:)) ?? .thirty
         trustDelegate.allowUntrusted = allowUntrusted
         bookPages.countLimit = 48
         epubResources.countLimit = 256
@@ -429,6 +456,8 @@ final class ShelfModel {
         }
 
         var trackData: [(filename: String, data: Data)] = []
+        var trackStarts: [Double] = []
+        var cursor: Double = 0
         for (offset, file) in files.enumerated() {
             guard let fileId = file.ino, !fileId.isEmpty else { continue }
             let data = try await withAbsClient(accountId: accountId) {
@@ -439,6 +468,8 @@ final class ShelfModel {
                 ? file.metadata!.filename!
                 : "track-\(offset + 1).\(ext?.isEmpty == false ? ext! : "m4b")"
             trackData.append((base, data))
+            trackStarts.append(cursor)
+            cursor += max(0, file.duration ?? 0)
         }
         guard !trackData.isEmpty else {
             throw KavitaError.transport("Audiobookshelf did not return downloadable tracks.")
@@ -450,6 +481,8 @@ final class ShelfModel {
             accountId: accountId,
             accountLabel: label,
             trackData: trackData,
+            trackStarts: trackStarts,
+            chapters: Self.storedChapters(from: detailed),
             currentTimeSeconds: detailed.currentTimeSeconds
         )
         absDownloads = AbsDownloadStore.loadAll()
@@ -503,29 +536,99 @@ final class ShelfModel {
         accountId: String,
         itemId: String,
         fromStart: Bool = false
-    ) async throws -> (session: AbsPlaybackSession?, urls: [URL], startAt: Double, durationHint: Double) {
+    ) async throws -> (
+        session: AbsPlaybackSession?,
+        urls: [URL],
+        trackStarts: [Double],
+        chapters: [AbsStoredChapter],
+        startAt: Double,
+        durationHint: Double
+    ) {
         if let download = AbsDownloadStore.item(itemId: itemId) {
             let urls = AbsDownloadStore.localTrackURLs(for: download)
             guard !urls.isEmpty else {
                 throw KavitaError.transport("This download is missing local audio files.")
             }
+            let starts = normalizedTrackStarts(download.trackStarts, count: urls.count)
+            let chapters = download.chapters.isEmpty
+                ? chaptersFromTrackStarts(starts, duration: download.durationSeconds)
+                : download.chapters
             let startAt = fromStart ? 0 : max(0, download.currentTimeSeconds)
-            return (nil, urls, startAt, download.durationSeconds)
+            return (nil, urls, starts, chapters, startAt, download.durationSeconds)
         }
 
         let account = try requireAccount(id: accountId)
+        let detailed = try? await absItem(accountId: accountId, itemId: itemId)
         let playback = try await withAbsClient(accountId: accountId) {
             try await $0.startPlayback(itemId: itemId, deviceId: account.deviceId)
         }
-        let urls = (playback.audioTracks ?? []).compactMap { track -> URL? in
+        let tracks = playback.audioTracks ?? []
+        let urls = tracks.compactMap { track -> URL? in
             guard let content = track.contentUrl else { return nil }
             return absClients[accountId]?.absoluteMediaURL(content, token: account.token)
         }
         guard !urls.isEmpty else {
             throw KavitaError.transport("Audiobookshelf did not return playable audio tracks.")
         }
+        let starts: [Double] = {
+            let fromTracks = tracks.prefix(urls.count).map { max(0, $0.startOffset ?? 0) }
+            if fromTracks.count == urls.count { return Array(fromTracks) }
+            return normalizedTrackStarts([], count: urls.count)
+        }()
+        let chapters: [AbsStoredChapter] = {
+            if let stored = detailed.map(Self.storedChapters(from:)), !stored.isEmpty {
+                return stored
+            }
+            return chaptersFromTrackStarts(starts, duration: playback.duration ?? detailed?.durationSeconds ?? 0)
+        }()
         let remoteStart = playback.currentTime ?? playback.startTime ?? 0
-        return (playback, urls, fromStart ? 0 : remoteStart, playback.duration ?? 0)
+        return (playback, urls, starts, chapters, fromStart ? 0 : remoteStart, playback.duration ?? detailed?.durationSeconds ?? 0)
+    }
+
+    private static func storedChapters(from item: AbsLibraryItem) -> [AbsStoredChapter] {
+        let markers = item.media?.chapters ?? []
+        if markers.count > 1 {
+            return markers.map {
+                AbsStoredChapter(title: $0.title?.isEmpty == false ? $0.title! : "Chapter \($0.id + 1)", start: max(0, $0.start))
+            }
+            .sorted { $0.start < $1.start }
+        }
+        let tracks = item.media?.tracks ?? []
+        if tracks.count > 1 {
+            return tracks.enumerated().map { index, track in
+                AbsStoredChapter(
+                    title: track.title?.isEmpty == false ? track.title! : "Track \(index + 1)",
+                    start: max(0, track.startOffset ?? 0)
+                )
+            }
+            .sorted { $0.start < $1.start }
+        }
+        let files = item.media?.audioFiles ?? []
+        if files.count > 1 {
+            var cursor: Double = 0
+            var chapters: [AbsStoredChapter] = []
+            for (index, file) in files.enumerated() {
+                let title = file.metadata?.filename?.isEmpty == false
+                    ? file.metadata!.filename!
+                    : "Track \(index + 1)"
+                chapters.append(AbsStoredChapter(title: title, start: cursor))
+                cursor += max(0, file.duration ?? 0)
+            }
+            return chapters
+        }
+        return []
+    }
+
+    private func chaptersFromTrackStarts(_ starts: [Double], duration: Double) -> [AbsStoredChapter] {
+        guard starts.count > 1 else { return [] }
+        return starts.enumerated().map { index, start in
+            AbsStoredChapter(title: "Track \(index + 1)", start: start)
+        }
+    }
+
+    private func normalizedTrackStarts(_ starts: [Double], count: Int) -> [Double] {
+        if starts.count == count { return starts }
+        return (0..<count).map { _ in 0 }
     }
 
     func syncAbsProgress(

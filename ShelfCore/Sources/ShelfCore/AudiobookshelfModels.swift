@@ -110,6 +110,7 @@ public struct AbsMedia: Codable, Hashable, Sendable {
     public var numTracks: Int?
     public var tracks: [AbsAudioTrack]?
     public var audioFiles: [AbsAudioFile]?
+    public var chapters: [AbsChapter]?
 
     public init(
         metadata: AbsMediaMetadata? = nil,
@@ -117,7 +118,8 @@ public struct AbsMedia: Codable, Hashable, Sendable {
         duration: Double? = nil,
         numTracks: Int? = nil,
         tracks: [AbsAudioTrack]? = nil,
-        audioFiles: [AbsAudioFile]? = nil
+        audioFiles: [AbsAudioFile]? = nil,
+        chapters: [AbsChapter]? = nil
     ) {
         self.metadata = metadata
         self.coverPath = coverPath
@@ -125,6 +127,30 @@ public struct AbsMedia: Codable, Hashable, Sendable {
         self.numTracks = numTracks
         self.tracks = tracks
         self.audioFiles = audioFiles
+        self.chapters = chapters
+    }
+}
+
+/// Absolute chapter markers across an audiobook timeline (seconds from the start).
+public struct AbsChapter: Codable, Identifiable, Hashable, Sendable {
+    public var id: Int
+    public var start: Double
+    public var end: Double?
+    public var title: String?
+
+    public init(id: Int, start: Double, end: Double? = nil, title: String? = nil) {
+        self.id = id
+        self.start = start
+        self.end = end
+        self.title = title
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        start = try container.decodeIfPresent(Double.self, forKey: .start) ?? 0
+        end = try container.decodeIfPresent(Double.self, forKey: .end)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
     }
 }
 

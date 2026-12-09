@@ -1,6 +1,11 @@
 import Foundation
 import ShelfCore
 
+struct AbsStoredChapter: Codable, Equatable, Hashable {
+    var title: String
+    var start: Double
+}
+
 /// One audiobook saved under Application Support for offline listening.
 struct AbsDownloadItem: Codable, Identifiable, Equatable, Hashable {
     var id: String { itemId }
@@ -13,13 +18,67 @@ struct AbsDownloadItem: Codable, Identifiable, Equatable, Hashable {
     var durationSeconds: Double
     var currentTimeSeconds: Double
     var filenames: [String]
+    /// Absolute start times for each downloaded track file (book timeline).
+    var trackStarts: [Double]
+    var chapters: [AbsStoredChapter]
     var downloadedAt: Date
     var fileSize: Int
     var needsSync: Bool
 
     enum CodingKeys: String, CodingKey {
         case itemId, accountId, accountLabel, libraryId, title, author
-        case durationSeconds, currentTimeSeconds, filenames, downloadedAt, fileSize, needsSync
+        case durationSeconds, currentTimeSeconds, filenames, trackStarts, chapters
+        case downloadedAt, fileSize, needsSync
+    }
+
+    init(
+        itemId: String,
+        accountId: String,
+        accountLabel: String,
+        libraryId: String?,
+        title: String,
+        author: String,
+        durationSeconds: Double,
+        currentTimeSeconds: Double,
+        filenames: [String],
+        trackStarts: [Double] = [],
+        chapters: [AbsStoredChapter] = [],
+        downloadedAt: Date,
+        fileSize: Int,
+        needsSync: Bool
+    ) {
+        self.itemId = itemId
+        self.accountId = accountId
+        self.accountLabel = accountLabel
+        self.libraryId = libraryId
+        self.title = title
+        self.author = author
+        self.durationSeconds = durationSeconds
+        self.currentTimeSeconds = currentTimeSeconds
+        self.filenames = filenames
+        self.trackStarts = trackStarts
+        self.chapters = chapters
+        self.downloadedAt = downloadedAt
+        self.fileSize = fileSize
+        self.needsSync = needsSync
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        itemId = try container.decode(String.self, forKey: .itemId)
+        accountId = try container.decode(String.self, forKey: .accountId)
+        accountLabel = try container.decode(String.self, forKey: .accountLabel)
+        libraryId = try container.decodeIfPresent(String.self, forKey: .libraryId)
+        title = try container.decode(String.self, forKey: .title)
+        author = try container.decode(String.self, forKey: .author)
+        durationSeconds = try container.decode(Double.self, forKey: .durationSeconds)
+        currentTimeSeconds = try container.decode(Double.self, forKey: .currentTimeSeconds)
+        filenames = try container.decode([String].self, forKey: .filenames)
+        trackStarts = try container.decodeIfPresent([Double].self, forKey: .trackStarts) ?? []
+        chapters = try container.decodeIfPresent([AbsStoredChapter].self, forKey: .chapters) ?? []
+        downloadedAt = try container.decode(Date.self, forKey: .downloadedAt)
+        fileSize = try container.decode(Int.self, forKey: .fileSize)
+        needsSync = try container.decodeIfPresent(Bool.self, forKey: .needsSync) ?? false
     }
 }
 
@@ -72,6 +131,8 @@ enum AbsDownloadStore {
         accountId: String,
         accountLabel: String,
         trackData: [(filename: String, data: Data)],
+        trackStarts: [Double],
+        chapters: [AbsStoredChapter],
         currentTimeSeconds: Double
     ) throws -> AbsDownloadItem {
         let dir = directory(for: item.id)
@@ -103,6 +164,8 @@ enum AbsDownloadStore {
             durationSeconds: item.durationSeconds,
             currentTimeSeconds: currentTimeSeconds,
             filenames: filenames,
+            trackStarts: trackStarts,
+            chapters: chapters,
             downloadedAt: Date(),
             fileSize: totalSize,
             needsSync: false

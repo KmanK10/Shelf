@@ -12,6 +12,9 @@ struct AudiobookPlayerView: View {
     @State private var player = AudiobookPlayerModel()
     @State private var errorMessage: String?
 
+    private var skipSeconds: Double { model.skipInterval.seconds }
+    private var skipSymbol: String { model.skipInterval.symbolName }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 24) {
@@ -29,6 +32,13 @@ struct AudiobookPlayerView: View {
                         Text(launch.author)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                    }
+                    if let chapter = player.currentChapterTitle {
+                        Text(chapter)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
                     }
                 }
                 .padding(.horizontal)
@@ -51,24 +61,48 @@ struct AudiobookPlayerView: View {
                 }
                 .padding(.horizontal, 24)
 
-                HStack(spacing: 36) {
+                HStack(spacing: 28) {
+                    if player.hasChapters {
+                        Button {
+                            player.skipChapter(forward: false)
+                        } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.title2)
+                        }
+                        .accessibilityLabel("Previous chapter")
+                    }
+
                     Button {
-                        player.skip(by: -30)
+                        player.skip(by: -skipSeconds)
                     } label: {
-                        Image(systemName: "gobackward.30")
+                        Image(systemName: "gobackward.\(skipSymbol)")
                             .font(.title)
                     }
+                    .accessibilityLabel("Skip back \(Int(skipSeconds)) seconds")
+
                     Button {
                         player.togglePlayPause()
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                             .font(.system(size: 64))
                     }
+
                     Button {
-                        player.skip(by: 30)
+                        player.skip(by: skipSeconds)
                     } label: {
-                        Image(systemName: "goforward.30")
+                        Image(systemName: "goforward.\(skipSymbol)")
                             .font(.title)
+                    }
+                    .accessibilityLabel("Skip forward \(Int(skipSeconds)) seconds")
+
+                    if player.hasChapters {
+                        Button {
+                            player.skipChapter(forward: true)
+                        } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.title2)
+                        }
+                        .accessibilityLabel("Next chapter")
                     }
                 }
                 .foregroundStyle(.primary)
@@ -92,6 +126,9 @@ struct AudiobookPlayerView: View {
             }
             .task {
                 await start()
+            }
+            .onChange(of: model.skipInterval) { _, interval in
+                player.updateSkipInterval(interval.seconds)
             }
             .onDisappear {
                 player.stop()
@@ -122,11 +159,14 @@ struct AudiobookPlayerView: View {
             let artwork = await model.absCoverImage(accountId: launch.accountId, itemId: launch.id)
             try await player.load(
                 urls: playback.urls,
+                trackStarts: playback.trackStarts,
+                chapters: playback.chapters,
                 title: launch.title,
                 artist: launch.author,
                 artwork: artwork,
                 durationHint: playback.durationHint,
-                startAt: playback.startAt
+                startAt: playback.startAt,
+                skipInterval: model.skipInterval.seconds
             )
             player.play()
         } catch {
@@ -148,11 +188,17 @@ struct AudiobookPlayerView: View {
 @MainActor
 @Observable
 final class AudiobookPlayerModel {
-    private var queue: AVQueuePlayer?
+    private var player: AVPlayer?
+    private var urls: [URL] = []
+    private var trackStarts: [Double] = []
+    private var chapters: [AbsStoredChapter] = []
+    private var currentTrackIndex = 0
     private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
     private var syncTask: Task<Void, Never>?
     private var listened: Double = 0
     private var lastTick: Date?
+    private var skipIntervalSeconds: Double = 30
     var sessionIdToClose: String?
     var onProgress: ((Double, Double, Double) -> Void)?
 
@@ -160,34 +206,189 @@ final class AudiobookPlayerModel {
     private(set) var duration: Double = 0
     private(set) var isPlaying = false
 
+    var hasChapters: Bool { chapters.count > 1 }
+
+    var currentChapterTitle: String? {
+        guard hasChapters else { return nil }
+        return chapters.last(where: { $0.start <= currentTime + 0.25 })?.title
+    }
+
     func load(
         urls: [URL],
+        trackStarts: [Double],
+        chapters: [AbsStoredChapter],
         title: String,
         artist: String,
         artwork: UIImage?,
         durationHint: Double,
-        startAt: Double
+        startAt: Double,
+        skipInterval: Double
     ) async throws {
         stop()
         try await Self.activatePlaybackSession()
 
-        let items = urls.map { AVPlayerItem(url: $0) }
-        let player = AVQueuePlayer(items: items)
-        queue = player
-        // Prefer the session duration from Audiobookshelf; avoid deprecated AVAsset.duration.
+        self.urls = urls
+        self.chapters = chapters.sorted { $0.start < $1.start }
+        self.skipIntervalSeconds = skipInterval
         duration = durationHint > 1 ? durationHint : 1
-        if startAt > 0 {
-            seek(to: startAt)
+
+        let items = urls.map { AVPlayerItem(url: $0) }
+        var starts = trackStarts
+        if starts.count != urls.count || (urls.count > 1 && starts.allSatisfy({ $0 == 0 })) {
+            starts = await Self.computeTrackStarts(from: items)
         }
+        self.trackStarts = starts
+        if self.chapters.count <= 1, starts.count > 1 {
+            self.chapters = starts.enumerated().map {
+                AbsStoredChapter(title: "Track \($0.offset + 1)", start: $0.element)
+            }
+        }
+        if let lastStart = starts.last, let lastDuration = try? await items.last?.asset.load(.duration) {
+            let lastSeconds = lastDuration.seconds
+            if lastSeconds.isFinite, lastSeconds > 0 {
+                duration = max(duration, lastStart + lastSeconds)
+            }
+        }
+
+        let player = AVPlayer()
+        self.player = player
+        seek(to: startAt)
         configureNowPlaying(title: title, artist: artist, artwork: artwork)
-        Task { await refineDuration(from: items, hint: durationHint) }
+        observePlayer(player)
+        remoteCommands()
+    }
+
+    func updateSkipInterval(_ seconds: Double) {
+        skipIntervalSeconds = seconds
+        remoteCommands()
+    }
+
+    func play() {
+        player?.play()
+        isPlaying = true
+        lastTick = Date()
+        updateNowPlayingElapsed()
+    }
+
+    func togglePlayPause() {
+        guard let player else { return }
+        if player.rate > 0 {
+            player.pause()
+            isPlaying = false
+            lastTick = nil
+        } else {
+            player.play()
+            isPlaying = true
+            lastTick = Date()
+        }
+        updateNowPlayingElapsed()
+    }
+
+    func skip(by seconds: Double) {
+        seek(to: max(0, min(currentTime + seconds, max(duration, 1))))
+    }
+
+    func skipChapter(forward: Bool) {
+        guard hasChapters else { return }
+        if forward {
+            if let next = chapters.first(where: { $0.start > currentTime + 0.75 }) {
+                seek(to: next.start)
+            }
+            return
+        }
+        guard let index = chapters.lastIndex(where: { $0.start <= currentTime + 0.25 }) else {
+            seek(to: 0)
+            return
+        }
+        let start = chapters[index].start
+        if currentTime - start > 3 {
+            seek(to: start)
+        } else if index > 0 {
+            seek(to: chapters[index - 1].start)
+        } else {
+            seek(to: 0)
+        }
+    }
+
+    func seek(to absoluteTime: Double) {
+        let target = max(0, min(absoluteTime, max(duration, 1)))
+        let (index, local) = locate(absolute: target)
+        ensureTrack(index: index, localTime: local)
+        currentTime = target
+        updateNowPlayingElapsed()
+    }
+
+    func stop() {
+        syncTask?.cancel()
+        syncTask = nil
+        if let observer = timeObserver, let player {
+            player.removeTimeObserver(observer)
+        }
+        timeObserver = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        urls = []
+        trackStarts = []
+        chapters = []
+        currentTrackIndex = 0
+        isPlaying = false
+        lastTick = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        Task.detached(priority: .utility) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+
+    private func locate(absolute: Double) -> (index: Int, local: Double) {
+        guard !trackStarts.isEmpty else { return (0, absolute) }
+        var index = trackStarts.count - 1
+        for i in 0..<trackStarts.count {
+            let start = trackStarts[i]
+            let end = i + 1 < trackStarts.count ? trackStarts[i + 1] : max(duration, start + 1)
+            if absolute >= start && absolute < end {
+                index = i
+                break
+            }
+        }
+        let local = max(0, absolute - trackStarts[index])
+        return (index, local)
+    }
+
+    private func ensureTrack(index: Int, localTime: Double) {
+        guard urls.indices.contains(index) else { return }
+        let item: AVPlayerItem
+        if currentTrackIndex == index, let current = player?.currentItem {
+            item = current
+        } else {
+            item = AVPlayerItem(url: urls[index])
+            currentTrackIndex = index
+            player?.replaceCurrentItem(with: item)
+            watchItemEnd(item)
+        }
+        let cm = CMTime(seconds: localTime, preferredTimescale: 600)
+        player?.seek(to: cm)
+        if isPlaying {
+            player?.play()
+        }
+    }
+
+    private func observePlayer(_ player: AVPlayer) {
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
             guard let self else { return }
             Task { @MainActor in
-                self.currentTime = time.seconds.isFinite ? time.seconds : 0
+                let local = time.seconds.isFinite ? time.seconds : 0
+                let start = self.trackStarts.indices.contains(self.currentTrackIndex)
+                    ? self.trackStarts[self.currentTrackIndex]
+                    : 0
+                self.currentTime = start + local
                 self.isPlaying = player.rate > 0
                 if self.isPlaying {
                     let now = Date()
@@ -208,57 +409,54 @@ final class AudiobookPlayerModel {
                 self.onProgress?(self.currentTime, max(self.duration, 1), self.listened)
             }
         }
-        remoteCommands()
+        if let item = player.currentItem {
+            watchItemEnd(item)
+        }
     }
 
-    func play() {
-        queue?.play()
-        isPlaying = true
-        lastTick = Date()
-        updateNowPlayingElapsed()
+    private func watchItemEnd(_ item: AVPlayerItem) {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.advanceTrack()
+            }
+        }
     }
 
-    func togglePlayPause() {
-        guard let queue else { return }
-        if queue.rate > 0 {
-            queue.pause()
+    private func advanceTrack() {
+        let next = currentTrackIndex + 1
+        guard urls.indices.contains(next) else {
             isPlaying = false
             lastTick = nil
-        } else {
-            queue.play()
-            isPlaying = true
-            lastTick = Date()
+            updateNowPlayingElapsed()
+            return
         }
-        updateNowPlayingElapsed()
+        let wasPlaying = isPlaying || (player?.rate ?? 0) > 0
+        ensureTrack(index: next, localTime: 0)
+        if wasPlaying {
+            play()
+        }
     }
 
-    func skip(by seconds: Double) {
-        seek(to: max(0, min(currentTime + seconds, max(duration, 1))))
-    }
-
-    func seek(to time: Double) {
-        let cm = CMTime(seconds: time, preferredTimescale: 600)
-        queue?.seek(to: cm)
-        currentTime = time
-        updateNowPlayingElapsed()
-    }
-
-    func stop() {
-        syncTask?.cancel()
-        syncTask = nil
-        if let observer = timeObserver, let queue {
-            queue.removeTimeObserver(observer)
+    private static func computeTrackStarts(from items: [AVPlayerItem]) async -> [Double] {
+        var starts: [Double] = []
+        var cursor: Double = 0
+        for item in items {
+            starts.append(cursor)
+            if let value = try? await item.asset.load(.duration) {
+                let seconds = value.seconds
+                if seconds.isFinite, seconds > 0 {
+                    cursor += seconds
+                }
+            }
         }
-        timeObserver = nil
-        queue?.pause()
-        queue?.removeAllItems()
-        queue = nil
-        isPlaying = false
-        lastTick = nil
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        Task.detached(priority: .utility) {
-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        }
+        return starts
     }
 
     private static func activatePlaybackSession() async throws {
@@ -267,28 +465,6 @@ final class AudiobookPlayerModel {
             try session.setCategory(.playback, mode: .spokenAudio)
             try session.setActive(true)
         }.value
-    }
-
-    private func refineDuration(from items: [AVPlayerItem], hint: Double) async {
-        var total: Double = 0
-        for item in items {
-            if let value = try? await item.asset.load(.duration) {
-                let seconds = value.seconds
-                if seconds.isFinite, seconds > 0 {
-                    total += seconds
-                }
-            }
-        }
-        if total > 1 {
-            duration = total
-            updateNowPlayingElapsed()
-            if var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
-                info[MPMediaItemPropertyPlaybackDuration] = duration
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-            }
-        } else if hint > 1 {
-            duration = hint
-        }
     }
 
     private func configureNowPlaying(title: String, artist: String, artwork: UIImage?) {
@@ -307,6 +483,7 @@ final class AudiobookPlayerModel {
     private func updateNowPlayingElapsed() {
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPNowPlayingInfoPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -317,25 +494,48 @@ final class AudiobookPlayerModel {
         center.pauseCommand.removeTarget(nil)
         center.skipForwardCommand.removeTarget(nil)
         center.skipBackwardCommand.removeTarget(nil)
+        center.nextTrackCommand.removeTarget(nil)
+        center.previousTrackCommand.removeTarget(nil)
+
         center.playCommand.addTarget { [weak self] _ in
             self?.play()
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            self?.queue?.pause()
+            self?.player?.pause()
             self?.isPlaying = false
             self?.updateNowPlayingElapsed()
             return .success
         }
-        center.skipForwardCommand.preferredIntervals = [30]
+
+        let interval = NSNumber(value: skipIntervalSeconds)
+        center.skipForwardCommand.preferredIntervals = [interval]
         center.skipForwardCommand.addTarget { [weak self] _ in
-            self?.skip(by: 30)
+            guard let self else { return .commandFailed }
+            self.skip(by: self.skipIntervalSeconds)
             return .success
         }
-        center.skipBackwardCommand.preferredIntervals = [30]
+        center.skipBackwardCommand.preferredIntervals = [interval]
         center.skipBackwardCommand.addTarget { [weak self] _ in
-            self?.skip(by: -30)
+            guard let self else { return .commandFailed }
+            self.skip(by: -self.skipIntervalSeconds)
             return .success
+        }
+
+        if hasChapters {
+            center.nextTrackCommand.isEnabled = true
+            center.previousTrackCommand.isEnabled = true
+            center.nextTrackCommand.addTarget { [weak self] _ in
+                self?.skipChapter(forward: true)
+                return .success
+            }
+            center.previousTrackCommand.addTarget { [weak self] _ in
+                self?.skipChapter(forward: false)
+                return .success
+            }
+        } else {
+            center.nextTrackCommand.isEnabled = false
+            center.previousTrackCommand.isEnabled = false
         }
     }
 }

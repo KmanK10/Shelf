@@ -35,12 +35,14 @@ struct ReaderLaunch: Identifiable, Equatable {
     var pageCount: Int
     var beginAtStart = false
     var forcedPage: Int?
-    /// Local PDF or archive file when reading a download offline.
+    /// Local PDF, EPUB package, or archive file when reading a download.
     var localFileURL: URL? = nil
     /// Extracted comic page files for offline archive reading.
     var localPageURLs: [URL]? = nil
+    /// Local EPUB spine XHTML files (DocFragment order) for offline/online download reading.
+    var localEpubSpine: [URL]? = nil
 
-    var isLocal: Bool { localFileURL != nil || localPageURLs != nil }
+    var isLocal: Bool { localFileURL != nil || localPageURLs != nil || localEpubSpine != nil }
 
     func replacing(chapter: Chapter, seriesTitle: String) -> ReaderLaunch {
         let format = chapter.resolvedFormat == .unknown ? self.format : chapter.resolvedFormat
@@ -375,8 +377,16 @@ final class ShelfModel {
 
     private func makeLaunch(from item: DownloadItem) throws -> ReaderLaunch {
         let fileURL = DownloadStore.fileURL(for: item)
-        let kind = ReadingKind.kind(for: item.format)
         let lower = item.filename.lowercased()
+        // Prefer the file extension so a mis-tagged EPUB still opens as a book.
+        let kind: ReadingKind
+        if lower.hasSuffix(".epub") {
+            kind = .epub
+        } else if lower.hasSuffix(".pdf") {
+            kind = .pdf
+        } else {
+            kind = ReadingKind.kind(for: item.format)
+        }
         let startPage = min(max(0, item.pageIndex), max(item.pageCount, 1) - 1)
         switch kind {
         case .pdf:
@@ -415,27 +425,32 @@ final class ShelfModel {
                 localPageURLs: pages
             )
         case .epub:
-            if isOnline {
-                return ReaderLaunch(
-                    chapterId: item.chapterId,
-                    seriesId: item.seriesId,
-                    volumeId: item.volumeId,
-                    libraryId: item.libraryId,
-                    title: item.title,
-                    seriesTitle: item.seriesTitle,
-                    format: .epub,
-                    koreaderHash: item.koreaderHash,
-                    pageCount: max(item.pageCount, 1),
-                    forcedPage: startPage
-                )
-            }
-            throw KavitaError.transport("EPUB downloads need a connection to Kavita’s book reader. PDFs and CBZ comics work offline.")
+            let book = try LocalEpub.extract(
+                from: fileURL,
+                into: DownloadStore.epubDirectory(for: item.chapterId)
+            )
+            let count = max(book.spineFiles.count, 1)
+            return ReaderLaunch(
+                chapterId: item.chapterId,
+                seriesId: item.seriesId,
+                volumeId: item.volumeId,
+                libraryId: item.libraryId,
+                title: item.title,
+                seriesTitle: item.seriesTitle,
+                format: .epub,
+                koreaderHash: item.koreaderHash,
+                pageCount: count,
+                forcedPage: min(startPage, count - 1),
+                localFileURL: fileURL,
+                localEpubSpine: book.spineFiles
+            )
         }
     }
 
     func syncDownloadProgressToServer() async {
         let pending = DownloadStore.loadAll().filter(\.needsSync)
-        guard !pending.isEmpty, isOnline else { return }
+        guard !pending.isEmpty, isOnline, client != nil else { return }
+        var remainingErrors: [String] = []
         for item in pending {
             let launch = ReaderLaunch(
                 chapterId: item.chapterId,
@@ -448,6 +463,7 @@ final class ShelfModel {
                 koreaderHash: item.koreaderHash,
                 pageCount: max(item.pageCount, 1)
             )
+            readerSyncError = nil
             await pushProgress(
                 for: launch,
                 pageIndex: item.pageIndex,
@@ -455,11 +471,14 @@ final class ShelfModel {
                 bookScrollId: item.bookScrollId,
                 keepScroll: item.bookScrollId != nil
             )
-            if readerSyncError == nil {
+            if let error = readerSyncError {
+                remainingErrors.append(error)
+            } else {
                 try? DownloadStore.markSynced(chapterId: item.chapterId)
             }
         }
         downloads = DownloadStore.loadAll()
+        readerSyncError = remainingErrors.first
     }
 
     private func isZipFile(_ url: URL) -> Bool {
@@ -496,6 +515,9 @@ final class ShelfModel {
             if let pages = launch.localPageURLs, !pages.isEmpty {
                 updated.pageCount = pages.count
             }
+            if let spine = launch.localEpubSpine, !spine.isEmpty {
+                updated.pageCount = spine.count
+            }
             return updated
         }
         var updated = launch
@@ -517,6 +539,15 @@ final class ShelfModel {
             updated.format = format
         }
         return updated
+    }
+
+    func localEpubPageHTML(for launch: ReaderLaunch, page: Int) throws -> (html: String, baseURL: URL) {
+        guard let spine = launch.localEpubSpine, page >= 0, page < spine.count else {
+            throw KavitaError.transport("That EPUB page isn’t in the downloaded spine.")
+        }
+        let fileURL = spine[page]
+        let raw = try String(contentsOf: fileURL, encoding: .utf8)
+        return (EpubHTML.localDocument(from: raw), fileURL.deletingLastPathComponent())
     }
 
     func resumePosition(for launch: ReaderLaunch) async -> DecodedKoreaderPosition {
@@ -551,7 +582,9 @@ final class ShelfModel {
 
     func savePosition(for launch: ReaderLaunch, pageIndex: Int, pageCount: Int, bookScrollId: String?, keepScroll: Bool) async {
         let scroll = keepScroll ? bookScrollId : nil
-        if DownloadStore.item(chapterId: launch.chapterId) != nil || launch.isLocal {
+        let hasDownload = DownloadStore.item(chapterId: launch.chapterId) != nil || launch.isLocal
+        if hasDownload {
+            // Persist offline first so a dropped connection still keeps the place.
             try? DownloadStore.updateProgress(
                 chapterId: launch.chapterId,
                 pageIndex: pageIndex,
@@ -571,6 +604,16 @@ final class ShelfModel {
         )
         if readerSyncError == nil, DownloadStore.item(chapterId: launch.chapterId) != nil {
             try? DownloadStore.markSynced(chapterId: launch.chapterId)
+            downloads = DownloadStore.loadAll()
+        } else if readerSyncError != nil, hasDownload {
+            // Keep needsSync so the next reconnect retries.
+            try? DownloadStore.updateProgress(
+                chapterId: launch.chapterId,
+                pageIndex: pageIndex,
+                pageCount: pageCount,
+                bookScrollId: scroll,
+                needsSync: true
+            )
             downloads = DownloadStore.loadAll()
         }
     }

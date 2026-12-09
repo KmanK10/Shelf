@@ -210,11 +210,19 @@ enum DownloadStore {
         if FileManager.default.fileExists(atPath: pages.path) {
             try FileManager.default.removeItem(at: pages)
         }
+        let epub = epubDirectory(for: item.chapterId)
+        if FileManager.default.fileExists(atPath: epub.path) {
+            try FileManager.default.removeItem(at: epub)
+        }
         try writeManifest(loadAll().filter { $0.chapterId != item.chapterId })
     }
 
     static func pagesDirectory(for chapterId: Int) -> URL {
         rootURL.appendingPathComponent("pages-\(chapterId)", isDirectory: true)
+    }
+
+    static func epubDirectory(for chapterId: Int) -> URL {
+        rootURL.appendingPathComponent("epub-\(chapterId)", isDirectory: true)
     }
 
     private static func writeManifest(_ items: [DownloadItem]) throws {

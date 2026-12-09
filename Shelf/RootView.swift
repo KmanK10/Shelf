@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(ShelfModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -19,6 +20,12 @@ struct RootView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
                 await model.refreshTokensQuietly()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task {
+                await model.syncDownloadProgressToServer()
             }
         }
         .fullScreenCover(item: Bindable(model).activeReader) { launch in

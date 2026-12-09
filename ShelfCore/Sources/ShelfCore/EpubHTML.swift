@@ -8,7 +8,21 @@ import Foundation
 public enum EpubHTML {
     public static func document(from fragment: String, scheme: String) -> String {
         let rewritten = rewriteProtocolRelativeURLs(fragment, scheme: scheme)
-        return """
+        return shell(wrapping: rewritten)
+    }
+
+    /// Wraps a local EPUB spine document. Relative CSS/images resolve via the web view `baseURL`.
+    public static func localDocument(from fileHTML: String) -> String {
+        let trimmed = fileHTML.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Full documents keep their own head; fragments get Shelf chrome styles.
+        if trimmed.range(of: #"<html[\s>]"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return injectLocalHelpers(into: trimmed)
+        }
+        return shell(wrapping: trimmed)
+    }
+
+    private static func shell(wrapping body: String) -> String {
+        """
         <!DOCTYPE html>
         <html>
         <head>
@@ -26,8 +40,26 @@ public enum EpubHTML {
         </head>
         <body>
         <div class="book-content">
-        \(rewritten)
+        \(body)
         </div>
+        \(scrollScript)
+        </body>
+        </html>
+        """
+    }
+
+    private static func injectLocalHelpers(into html: String) -> String {
+        if html.localizedCaseInsensitiveContains("function shelfScrollTo") {
+            return html
+        }
+        if let range = html.range(of: "</body>", options: .caseInsensitive) {
+            return html.replacingCharacters(in: range, with: "\(scrollScript)</body>")
+        }
+        return html + scrollScript
+    }
+
+    private static var scrollScript: String {
+        """
         <script>
         document.addEventListener('click', function (event) {
           var node = event.target;
@@ -47,8 +79,6 @@ public enum EpubHTML {
           } catch (error) {}
         }
         </script>
-        </body>
-        </html>
         """
     }
 

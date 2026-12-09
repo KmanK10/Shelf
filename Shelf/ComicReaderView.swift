@@ -12,6 +12,7 @@ struct ComicReaderView: View {
     @State private var currentPage: Int
     @State private var showsChrome = true
     @State private var saveTask: Task<Void, Never>?
+    @State private var didChangePage = false
     @State private var fit = PageFit.page
     @State private var fitToken = 0
     @State private var textZoom = 1.0
@@ -41,38 +42,48 @@ struct ComicReaderView: View {
             onContents: nil,
             onOpenChapter: { chapter, page in openChapter(chapter, page: page) }
         ) {
-            ComicPageControllerRepresentable(
-                pageCount: max(launch.pageCount, 1),
-                pageIndex: currentPage,
-                fit: fit,
-                fitToken: fitToken,
-                rightToLeft: model.readingDirection == .rightToLeft,
-                // Fit page uses this readable rect so the whole comic page letterboxes
-                // inside the chrome, instead of matching Fit width under the bars.
-                chromeInsets: showsChrome
-                    ? UIEdgeInsets(top: 52, left: 0, bottom: 96, right: 0)
-                    : .zero,
-                loadImage: { page in
-                    await model.pageImage(
-                        chapterId: launch.chapterId,
-                        page: page,
-                        localPageURLs: launch.localPageURLs
-                    )
-                },
-                onPageChange: { page in
-                    guard page != currentPage else { return }
-                    currentPage = page
-                },
-                onToggleChrome: { showsChrome.toggle() }
-            )
+            // Size the page view to the chrome-free rect so Fit page letterboxes into
+            // the real readable area. Fit width still fills that rect’s width.
+            GeometryReader { geo in
+                let topReserve = showsChrome ? geo.safeAreaInsets.top + 56 : 0
+                let bottomReserve = showsChrome ? geo.safeAreaInsets.bottom + 108 : 0
+                ComicPageControllerRepresentable(
+                    pageCount: max(launch.pageCount, 1),
+                    pageIndex: currentPage,
+                    fit: fit,
+                    fitToken: fitToken,
+                    rightToLeft: model.readingDirection == .rightToLeft,
+                    loadImage: { page in
+                        await model.pageImage(
+                            chapterId: launch.chapterId,
+                            page: page,
+                            localPageURLs: launch.localPageURLs
+                        )
+                    },
+                    onPageChange: { page in
+                        guard page != currentPage else { return }
+                        currentPage = page
+                    },
+                    onToggleChrome: { showsChrome.toggle() }
+                )
+                .padding(.top, topReserve)
+                .padding(.bottom, bottomReserve)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .id("\(model.readingDirection)")
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .statusBarHidden(!showsChrome)
-        .onChange(of: currentPage) { _, _ in scheduleSave() }
+        .onChange(of: currentPage) { _, _ in
+            didChangePage = true
+            scheduleSave()
+        }
         .onChange(of: showsChrome) { _, _ in fitToken += 1 }
-        .onDisappear { saveTask?.cancel(); Task { await save(keepScroll: false) } }
+        .onDisappear {
+            saveTask?.cancel()
+            Task { await save(keepScroll: false, force: true) }
+        }
     }
 
     private func scheduleSave() {
@@ -80,12 +91,12 @@ struct ComicReaderView: View {
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            await save(keepScroll: false)
+            await save(keepScroll: false, force: false)
         }
     }
 
-    private func save(keepScroll: Bool) async {
-        guard currentPage != startPage else { return }
+    private func save(keepScroll: Bool, force: Bool) async {
+        guard force || didChangePage else { return }
         await model.savePosition(
             for: launch,
             pageIndex: currentPage,
@@ -98,7 +109,7 @@ struct ComicReaderView: View {
     private func close() {
         saveTask?.cancel()
         Task {
-            await save(keepScroll: false)
+            await save(keepScroll: false, force: true)
             dismiss()
         }
     }
@@ -115,7 +126,7 @@ struct ComicReaderView: View {
     }
 
     private func moveChapter(forward: Bool) async {
-        await save(keepScroll: false)
+        await save(keepScroll: false, force: true)
         do {
             guard let next = try await model.adjacentLaunch(after: launch, forward: forward) else { return }
             onAdvance(next)
@@ -131,7 +142,6 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
     var fit: PageFit
     var fitToken: Int
     var rightToLeft: Bool
-    var chromeInsets: UIEdgeInsets
     var loadImage: (Int) async -> UIImage?
     var onPageChange: (Int) -> Void
     var onToggleChrome: () -> Void
@@ -142,7 +152,6 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
         controller.fit = fit
-        controller.chromeInsets = chromeInsets
         context.coordinator.fitToken = fitToken
         return controller
     }
@@ -151,9 +160,7 @@ struct ComicPageControllerRepresentable: UIViewControllerRepresentable {
         controller.loadImage = loadImage
         controller.onPageChange = onPageChange
         controller.onToggleChrome = onToggleChrome
-        let insetsChanged = controller.chromeInsets != chromeInsets
-        controller.chromeInsets = chromeInsets
-        if controller.fit != fit || context.coordinator.fitToken != fitToken || insetsChanged {
+        if controller.fit != fit || context.coordinator.fitToken != fitToken {
             context.coordinator.fitToken = fitToken
             controller.resetFit(fit)
         }
@@ -175,13 +182,6 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
     var onPageChange: ((Int) -> Void)?
     var onToggleChrome: (() -> Void)?
     var fit: PageFit = .page
-    var chromeInsets: UIEdgeInsets = .zero {
-        didSet {
-            for case let page as ZoomPageController in pageViewController.viewControllers ?? [] {
-                page.chromeInsets = chromeInsets
-            }
-        }
-    }
 
     private let pageViewController: UIPageViewController
 
@@ -245,7 +245,6 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
     func resetFit(_ fit: PageFit) {
         self.fit = fit
         for case let page as ZoomPageController in pageViewController.viewControllers ?? [] {
-            page.chromeInsets = chromeInsets
             page.apply(fit: fit, resetZoom: true)
         }
         setPagingEnabled(true)
@@ -271,7 +270,6 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
     private func makePage(_ index: Int) -> ZoomPageController {
         let page = ZoomPageController(index: index)
         page.fit = fit
-        page.chromeInsets = chromeInsets
         page.loadImage = { [weak self] in
             await self?.loadImage?(index)
         }
@@ -288,16 +286,6 @@ final class ComicReaderController: UIViewController, UIPageViewControllerDataSou
 final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     let index: Int
     var fit: PageFit = .page
-    var chromeInsets: UIEdgeInsets = .zero {
-        didSet {
-            guard oldValue != chromeInsets else { return }
-            applyChromeInsets()
-            if isViewLoaded {
-                laidOutSize = .zero
-                layoutImage(resetZoom: !userZoomed)
-            }
-        }
-    }
     var loadImage: (() async -> UIImage?)?
     var onZoomed: ((Bool) -> Void)?
     var onSingleTap: (() -> Void)?
@@ -341,7 +329,6 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
-        applyChromeInsets()
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -363,7 +350,6 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
 
     func apply(fit: PageFit, resetZoom: Bool) {
         self.fit = fit
-        applyChromeInsets()
         if resetZoom {
             userZoomed = false
         }
@@ -373,25 +359,9 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = scrollView.bounds.size
-        guard size.width > 0, size.height > 0, size != laidOutSize, !isZooming else { return }
+        guard size.width > 1, size.height > 1, size != laidOutSize, !isZooming else { return }
         laidOutSize = size
-        applyChromeInsets()
         layoutImage(resetZoom: !userZoomed)
-    }
-
-    private func applyChromeInsets() {
-        scrollView.contentInset = chromeInsets
-        scrollView.verticalScrollIndicatorInsets = chromeInsets
-        scrollView.horizontalScrollIndicatorInsets = chromeInsets
-    }
-
-    /// Visible area after reader chrome insets — Fit page letterboxes into this rect.
-    private func readableSize() -> CGSize {
-        let bounds = scrollView.bounds
-        return CGSize(
-            width: max(1, bounds.width - chromeInsets.left - chromeInsets.right),
-            height: max(1, bounds.height - chromeInsets.top - chromeInsets.bottom)
-        )
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -441,27 +411,23 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
         scrollView.zoom(to: CGRect(origin: origin, size: size), animated: true)
     }
 
-    /// Scale that maps the full-resolution image into the scroll view for the current fit mode.
-    /// Fit page letterboxes the whole comic into the chrome-free readable rect.
-    /// Fit width fills the full view width (can scroll vertically under/around chrome).
+    /// Fit page = whole image visible in this view (letterboxed).
+    /// Fit width = fill the view width (may scroll vertically on tall pages).
     private func baseFitScale() -> CGFloat {
         guard let image = imageView.image, image.size.width > 1, image.size.height > 1 else { return 1 }
-        let full = scrollView.bounds.size
-        guard full.width > 1, full.height > 1 else { return 1 }
-        let readable = readableSize()
+        let bounds = scrollView.bounds.size
+        guard bounds.width > 1, bounds.height > 1 else { return 1 }
+        let widthScale = bounds.width / image.size.width
+        let heightScale = bounds.height / image.size.height
         switch fit {
         case .page:
-            let widthScale = readable.width / image.size.width
-            let heightScale = readable.height / image.size.height
             return min(widthScale, heightScale)
         case .width:
-            return full.width / image.size.width
+            return widthScale
         case .height:
-            return readable.height / image.size.height
+            return heightScale
         }
     }
-
-    private func fittedScale() -> CGFloat { baseFitScale() }
 
     private func layoutImage(resetZoom: Bool) {
         guard let image = imageView.image, scrollView.bounds.width > 1, scrollView.bounds.height > 1 else { return }
@@ -482,11 +448,8 @@ final class ZoomPageController: UIViewController, UIScrollViewDelegate {
     }
 
     private func centerImage() {
-        // Letterbox inside the chrome-free readable rect. contentInset shifts the
-        // visible window; centering uses that smaller size so Fit page isn’t under the bars.
-        let readable = readableSize()
-        let offsetX = max((readable.width - scrollView.contentSize.width) * 0.5, 0)
-        let offsetY = max((readable.height - scrollView.contentSize.height) * 0.5, 0)
+        let offsetX = max((scrollView.bounds.width - scrollView.contentSize.width) * 0.5, 0)
+        let offsetY = max((scrollView.bounds.height - scrollView.contentSize.height) * 0.5, 0)
         imageView.center = CGPoint(
             x: scrollView.contentSize.width * 0.5 + offsetX,
             y: scrollView.contentSize.height * 0.5 + offsetY

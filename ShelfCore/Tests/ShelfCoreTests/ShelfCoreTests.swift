@@ -333,6 +333,18 @@ final class EpubHTMLTests: XCTestCase {
         XCTAssertTrue(html.contains("class=\"book-content\""))
         XCTAssertTrue(html.contains("kavita-page"))
     }
+
+    func testLocalDocumentWrapsFragmentsAndPreservesFullDocuments() {
+        let fragment = EpubHTML.localDocument(from: "<p>Hello</p>")
+        XCTAssertTrue(fragment.contains("class=\"book-content\""))
+        XCTAssertTrue(fragment.contains("<p>Hello</p>"))
+        XCTAssertTrue(fragment.contains("shelfScrollTo"))
+
+        let full = EpubHTML.localDocument(from: "<html><body><p>Chapter</p></body></html>")
+        XCTAssertTrue(full.contains("<p>Chapter</p>"))
+        XCTAssertTrue(full.contains("shelfScrollTo"))
+        XCTAssertFalse(full.contains("class=\"book-content\""))
+    }
 }
 
 final class KavitaClientTests: XCTestCase {

@@ -75,7 +75,7 @@ struct PdfReaderView: View {
         }
         .onDisappear {
             saveTask?.cancel()
-            Task { await save() }
+            Task { await save(force: true) }
         }
     }
 
@@ -114,12 +114,12 @@ struct PdfReaderView: View {
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
-            await save()
+            await save(force: false)
         }
     }
 
-    private func save() async {
-        guard didChangePage, let document else { return }
+    private func save(force: Bool) async {
+        guard force || didChangePage, let document else { return }
         await model.savePosition(
             for: launch,
             pageIndex: currentPage,
@@ -132,13 +132,13 @@ struct PdfReaderView: View {
     private func close() {
         saveTask?.cancel()
         Task {
-            await save()
+            await save(force: true)
             dismiss()
         }
     }
 
     private func moveChapter(forward: Bool) async {
-        await save()
+        await save(force: true)
         do {
             guard let next = try await model.adjacentLaunch(after: launch, forward: forward) else { return }
             onAdvance(next)

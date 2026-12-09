@@ -12,6 +12,7 @@ struct EpubReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var currentPage: Int
     @State private var html = ""
+    @State private var htmlBaseURL: URL?
     @State private var chapters: [BookChapterItem] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
@@ -57,6 +58,7 @@ struct EpubReaderView: View {
                 } else {
                     EpubWebView(
                         html: html,
+                        baseURL: htmlBaseURL,
                         scrollAnchor: currentPage == startPage ? scrollAnchor : nil,
                         pageZoom: textZoom,
                         fitToken: fitToken
@@ -97,7 +99,7 @@ struct EpubReaderView: View {
         }
         .onDisappear {
             saveTask?.cancel()
-            Task { await save() }
+            Task { await save(force: true) }
         }
     }
 
@@ -126,9 +128,17 @@ struct EpubReaderView: View {
             }
         }
         do {
-            let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
-            guard generation == loadGeneration else { return }
-            html = EpubHTML.document(from: fragment, scheme: model.epubScheme())
+            if launch.localEpubSpine != nil {
+                let local = try model.localEpubPageHTML(for: launch, page: currentPage)
+                guard generation == loadGeneration else { return }
+                html = local.html
+                htmlBaseURL = local.baseURL
+            } else {
+                let fragment = try await model.bookPage(chapterId: launch.chapterId, page: currentPage)
+                guard generation == loadGeneration else { return }
+                html = EpubHTML.document(from: fragment, scheme: model.epubScheme())
+                htmlBaseURL = nil
+            }
             errorMessage = nil
             scheduleSave()
         } catch {
@@ -138,6 +148,11 @@ struct EpubReaderView: View {
     }
 
     private func loadChapters() async {
+        if launch.localEpubSpine != nil {
+            // Offline downloads don’t have Kavita’s TOC; spine order is enough to page.
+            chapters = []
+            return
+        }
         chapters = (try? await model.bookChapters(chapterId: launch.chapterId)) ?? []
     }
 
@@ -147,12 +162,12 @@ struct EpubReaderView: View {
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
-            await save()
+            await save(force: false)
         }
     }
 
-    private func save() async {
-        guard didChangePage else { return }
+    private func save(force: Bool) async {
+        guard force || didChangePage else { return }
         await model.savePosition(
             for: launch,
             pageIndex: currentPage,
@@ -165,13 +180,13 @@ struct EpubReaderView: View {
     private func close() {
         saveTask?.cancel()
         Task {
-            await save()
+            await save(force: true)
             dismiss()
         }
     }
 
     private func moveChapter(forward: Bool) async {
-        await save()
+        await save(force: true)
         do {
             guard let next = try await model.adjacentLaunch(after: launch, forward: forward) else { return }
             onAdvance(next)
@@ -200,6 +215,7 @@ private struct TOCEntry: Identifiable {
 
 struct EpubWebView: UIViewRepresentable {
     var html: String
+    var baseURL: URL?
     var scrollAnchor: String?
     var pageZoom: Double
     var fitToken: Int
@@ -214,6 +230,7 @@ struct EpubWebView: UIViewRepresentable {
         content.add(context.coordinator, name: "shelf")
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = content
+        configuration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -243,9 +260,10 @@ struct EpubWebView: UIViewRepresentable {
             webView.scrollView.maximumZoomScale = 3
             webView.scrollView.setZoomScale(1, animated: false)
         }
-        guard context.coordinator.rendered != html else { return }
-        context.coordinator.rendered = html
-        webView.loadHTMLString(html, baseURL: nil)
+        let renderedKey = "\(html)|\(baseURL?.absoluteString ?? "")"
+        guard context.coordinator.rendered != renderedKey else { return }
+        context.coordinator.rendered = renderedKey
+        webView.loadHTMLString(html, baseURL: baseURL)
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
